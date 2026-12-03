@@ -525,9 +525,9 @@ async function connect(){
   const extra = S.svcs.split(',').map(parseUuid).filter(Boolean);
   try{
     setState('busy', '장치 선택 중…');
-    // 이름이 YMB- 로 시작하는 장치만 목록에 보여줌 (대소문자 구분하므로 흔한 표기를 모두 넣음)
+    // 이름이 YMB 로 시작하는 장치만 목록에 보여줌 (YMB01, YMB-A 등. 대소문자 구분하므로 흔한 표기를 모두 넣음)
     device = await navigator.bluetooth.requestDevice({
-      filters: ['YMB-', 'ymb-', 'Ymb-'].map(p => ({ namePrefix: p })),
+      filters: ['YMB', 'ymb', 'Ymb', 'YMb', 'yMB', 'yMb', 'ymB', 'YmB'].map(p => ({ namePrefix: p })),
       optionalServices: [...new Set([...DEFAULT_SERVICES, ...extra])]
     });
     device.addEventListener('gattserverdisconnected', onDisconnected);

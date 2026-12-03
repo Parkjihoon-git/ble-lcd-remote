@@ -49,7 +49,7 @@ class BleManager(
         private const val CHUNK = 20
         private const val SCAN_MS = 20_000L
         /** 우리 장치 이름 앞부분 — 검색 목록 맨 위에 ★로 표시 (대소문자 무시) */
-        val OUR_PREFIXES = listOf("YMB-")
+        val OUR_PREFIXES = listOf("YMB")
         fun isOurDevice(name: String?): Boolean =
             name != null && OUR_PREFIXES.any { name.trim().startsWith(it, ignoreCase = true) }
         private const val SAVED_SCAN_MS = 10_000L
@@ -327,7 +327,7 @@ class BleManager(
         if (scanning && shown.isNotEmpty()) dialog?.setTitle("장치 선택 (찾는 중…)")
     }
 
-    /** 이름이 YMB- 로 시작하는 장치만 보여줌 (이미 연결됨 → 저장된 장치 → 신호 센 순) */
+    /** 이름이 YMB 로 시작하는 장치만 보여줌 (이미 연결됨 → 저장된 장치 → 신호 센 순) */
     private fun refreshList() {
         val list = listAdapter ?: return
         val saved = savedAddress

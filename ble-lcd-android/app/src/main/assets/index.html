@@ -660,7 +660,7 @@ async function connect() {
   try {
     setState("busy", "장치 선택 중…");
     device = await navigator.bluetooth.requestDevice({
-      filters: ["YMB-", "ymb-", "Ymb-"].map((p) => ({ namePrefix: p })),
+      filters: ["YMB", "ymb", "Ymb", "YMb", "yMB", "yMb", "ymB", "YmB"].map((p) => ({ namePrefix: p })),
       optionalServices: [.../* @__PURE__ */ new Set([...DEFAULT_SERVICES, ...extra])]
     });
     device.addEventListener("gattserverdisconnected", onDisconnected);
