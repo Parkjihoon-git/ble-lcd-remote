@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0f1115">
 <meta name="mobile-web-app-capable" content="yes">
-<title>BLE LCD 리모컨</title>
+<title>YmLCD</title>
 <style>
 /* 앱 안에서는 함께 넣은 폰트 파일을 사용 (인터넷 없이도 동작) */
 @font-face{font-family:"JBM Local";src:url("fonts/jetbrains-mono-500.woff2") format("woff2");font-weight:500;font-display:swap}
@@ -44,6 +44,7 @@ button{font:inherit;color:inherit;cursor:pointer}
 header{display:flex;align-items:center;gap:10px}
 .title{flex:1;min-width:0}
 .title h1{font-size:17px;margin:0;font-weight:700;letter-spacing:-.01em}
+.title h1 .ver{font-size:12px;font-weight:600;color:var(--muted);margin-left:4px;letter-spacing:0}
 .state{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--muted);min-width:0}
 .state span:last-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .dot{width:8px;height:8px;border-radius:50%;background:#9ca3af;flex:0 0 8px}
@@ -53,6 +54,8 @@ header{display:flex;align-items:center;gap:10px}
 .btn{height:40px;padding:0 18px;border-radius:999px;border:1px solid var(--line);background:var(--card);
   font-weight:600;font-size:14px;white-space:nowrap}
 .btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-text)}
+.btn.sm{height:32px;padding:0 12px;font-size:13px}
+body:not(.is-native) .native-only{display:none}
 .btn.danger{color:var(--err)}
 .btn:disabled{opacity:.5}
 .icon-btn{width:40px;padding:0;display:grid;place-items:center}
@@ -129,7 +132,7 @@ header{display:flex;align-items:center;gap:10px}
 <div class="app">
   <header>
     <div class="title">
-      <h1>BLE LCD 리모컨</h1>
+      <h1>YmLCD <span class="ver" id="appVer"></span></h1>
       <div class="state"><span class="dot" id="dot"></span><span id="stateText">연결 안 됨</span></div>
     </div>
     <button class="btn primary" id="btnConn">연결</button>
@@ -196,6 +199,14 @@ header{display:flex;align-items:center;gap:10px}
   <h3>키 코드 (HEX)</h3>
   <div class="kgrid" id="kgrid"></div>
 
+  <h3 class="native-only">장치</h3>
+  <div class="field native-only"><label>저장된 장치<small id="savedName">없음</small></label>
+    <span style="display:flex;gap:6px"><button class="btn sm" id="btnChoose">다른 장치 선택</button><button class="btn sm danger" id="btnForget">지우기</button></span></div>
+  <div class="field native-only"><label>앱 켜면 자동 연결<small>저장된 장치가 있을 때</small></label><label class="switch"><input type="checkbox" id="sAutoConn"><span></span></label></div>
+  <div class="field native-only autostart-row"><label>휴대폰 켜지면 앱 자동 실행<small id="autoStartHint">켜면 휴대폰을 켤 때 앱이 열리고 저장된 장치에 연결돼요</small>
+    <button class="btn sm" id="btnAutoStartPerm" style="display:none;margin-top:6px">권한 설정</button></label>
+    <label class="switch"><input type="checkbox" id="sAutoStart"><span></span></label></div>
+
   <h3 class="web-only">장치</h3>
   <div class="field web-only" style="display:block"><label>추가 서비스 UUID<small>목록에 없는 장치일 때만 (쉼표로 구분)</small></label>
     <input type="text" class="wide" id="sSvcs" placeholder="예: 0000fff0-0000-1000-8000-00805f9b34fb" style="margin-top:8px"></div>
@@ -215,7 +226,7 @@ const KP_KEYS = ['1','2','3','A','4','5','6','B','7','8','9','C','*','0','#','D'
 const KP_FN = { A:{ text:'ESC' }, B:{ text:'UP', arw:'▲' }, C:{ text:'DOWN', arw:'▼' }, D:{ text:'ENTER' } };
 const KP_LABEL = k => KP_FN[k] ? KP_FN[k].text : k;
 
-const DEFAULTS = { w:128, h:64, cells:'6x8,10x16,12x16,16x24,24x32', th:110, mode:'hd', family:'mono', weight:'500', fscale:100, reqMs:1000, reqOnConn:true, reconnect:true,
+const DEFAULTS = { w:128, h:64, cells:'6x8,10x16,12x16,16x24,24x32', th:110, mode:'hd', family:'mono', weight:'500', fscale:100, reqMs:1000, reqOnConn:true, reconnect:true, autoConnect:true,
   wake:true, vibe:true, auto:false, svcs:'', keys: KP_KEYS.map(k => k.charCodeAt(0)) };
 let S = JSON.parse(JSON.stringify(DEFAULTS));
 try{
@@ -476,6 +487,13 @@ const PREFERRED_WRITE = ['0000ffe1-0000-1000-8000-00805f9b34fb','6e400002-b5a3-f
 let device = null, writeChar = null, manual = false, wakeLock = null;
 // 안드로이드 앱 안에서는 네이티브 블루투스(AndroidBle)를, 브라우저에서는 Web Bluetooth를 사용
 const NATIVE = window.AndroidBle || null;
+// 이름 옆 버전 표시: 앱이면 앱 버전, 브라우저면 웹 버전
+const WEB_VERSION = '1.0';
+(function(){
+  let v = WEB_VERSION;
+  try{ if(NATIVE && NATIVE.getVersion) v = NATIVE.getVersion() || v; }catch(e){}
+  $('#appVer').textContent = 'v' + v;
+})();
 let nativeConnected = false;
 const connected = () => NATIVE ? nativeConnected : !!device?.gatt?.connected;
 
@@ -641,6 +659,7 @@ function openSheet(){
   $('#sMode').value = S.mode; $('#sFamily').value = S.family; $('#sWeight').value = S.weight; $('#sFScale').value = S.fscale;
   $('#sReqMs').value = S.reqMs; $('#sReqOnConn').checked = S.reqOnConn; $('#sReconnect').checked = S.reconnect;
   $('#sWake').checked = S.wake; $('#sVibe').checked = S.vibe; $('#sSvcs').value = S.svcs;
+  $('#sAutoConn').checked = S.autoConnect !== false; updateSavedUI(); updateAutoStartUI();
   $('#kgrid').innerHTML = KP_KEYS.map((k, i) => `<div>${KP_LABEL(k)}<input data-k="${i}" maxlength="2" value="${h2(S.keys[i])}"></div>`).join('');
   $('#scrim').classList.add('open'); $('#sheet').classList.add('open');
 }
@@ -656,6 +675,7 @@ function closeSheet(){
   S.reqMs = Math.max(100, parseInt($('#sReqMs').value,10) || DEFAULTS.reqMs);
   S.reqOnConn = $('#sReqOnConn').checked; S.reconnect = $('#sReconnect').checked;
   S.wake = $('#sWake').checked; S.vibe = $('#sVibe').checked; S.svcs = $('#sSvcs').value.trim();
+  S.autoConnect = $('#sAutoConn').checked;
   let bad = false;
   document.querySelectorAll('#kgrid input').forEach(inp => {
     const v = inp.value.trim().replace(/^0x/i,'');
@@ -685,17 +705,53 @@ $('#btnAuto').onclick = () => { S.auto = !S.auto; save(); updateAuto(); toast(S.
 window.addEventListener('resize', fitLcd);
 
 // ---------- 안드로이드 앱에서 오는 알림 ----------
+// 마지막으로 연결한 장치 (앱에서만)
+const savedDevice = () => (NATIVE && NATIVE.getSavedDevice) ? (NATIVE.getSavedDevice() || '') : '';
+function updateSavedUI(name){
+  if(!NATIVE) return;
+  const n = name !== undefined ? name : savedDevice();
+  $('#savedName').textContent = n || '없음 (처음 연결하면 저장돼요)';
+  $('#btnForget').disabled = !n;
+  if(!nativeConnected) $('#hint').textContent = n
+    ? `연결을 누르면 저장된 장치(${n})에 바로 연결돼요.`
+    : '연결 버튼을 눌러 장치를 선택하세요.';
+}
+
+// 휴대폰이 켜지면 자동 실행 (안드로이드 앱에서만)
+const hasAutoStart = () => !!(NATIVE && typeof NATIVE.getAutoStart === 'function');
+function updateAutoStartUI(st){
+  if(!hasAutoStart()) return;
+  st = st || NATIVE.getAutoStart();
+  $('#sAutoStart').checked = st !== 'off';
+  const hint = {
+    off: '켜면 휴대폰을 켤 때 앱이 열리고 저장된 장치에 연결돼요',
+    ok: '켜짐 · 휴대폰을 켜면 앱이 열리고 자동으로 연결돼요',
+    need_overlay: "'다른 앱 위에 표시'를 허용해야 바로 열려요. 지금은 켜질 때 '탭해서 열기' 알림이 떠요",
+  }[st] || '';
+  $('#autoStartHint').textContent = hint;
+  $('#autoStartHint').style.color = st === 'need_overlay' ? 'var(--warn)' : '';
+  $('#btnAutoStartPerm').style.display = st === 'need_overlay' ? 'inline-flex' : 'none';
+}
+
 if(NATIVE){
+  document.body.classList.add('is-native');
+  if(!hasAutoStart()) document.querySelectorAll('.autostart-row').forEach(el => el.style.display = 'none');
+  window.bleOnAutoStart = st => updateAutoStartUI(st);
+  $('#sAutoStart').onchange = e => NATIVE.setAutoStart(e.target.checked);
+  $('#btnAutoStartPerm').onclick = () => NATIVE.openAutoStartPermission();
   document.querySelectorAll('.web-only').forEach(el => el.style.display = 'none');
+  window.bleOnSaved = name => updateSavedUI(name || '');
+  $('#btnChoose').onclick = () => { closeSheet(); NATIVE.chooseDevice(); };
+  $('#btnForget').onclick = () => { NATIVE.forgetDevice(); toast('저장된 장치를 지웠어요. 다음 연결 때 장치를 선택해요.'); };
   window.bleOnState = (state, name, msg) => {
     switch(state){
       case 'scanning':     setState('busy', '장치 찾는 중…'); break;
-      case 'connecting':   setState('busy', `${name || '장치'} 연결 중…`); break;
+      case 'connecting':   nativeConnected = false; setState('busy', `${name || '장치'} 연결 중…`); updateAuto(); break;
       case 'reconnecting': nativeConnected = false; setState('busy', msg || '다시 연결 중…'); updateAuto(); break;
       case 'connected':    nativeConnected = true; rxQ = []; setState('on', name || '연결됨'); break;
-      case 'disconnected': nativeConnected = false; setState('off', msg || '연결 안 됨'); updateAuto(); releaseWake(); break;
-      case 'cancelled':    if(!nativeConnected) setState('off', '연결 안 됨'); break;
-      case 'error':        toast(msg, true); if(!nativeConnected) setState('off', '연결 안 됨'); break;
+      case 'disconnected': nativeConnected = false; setState('off', msg || '연결 안 됨'); updateAuto(); releaseWake(); updateSavedUI(); break;
+      case 'cancelled':    if(!nativeConnected){ setState('off', '연결 안 됨'); updateSavedUI(); } break;
+      case 'error':        toast(msg, true); if(!nativeConnected){ setState('off', '연결 안 됨'); updateSavedUI(); } break;
     }
   };
   window.bleOnReady = (hasNotify, hasWrite) => {
@@ -730,6 +786,11 @@ renderKeypad();
 initLcd();
 if(document.fonts?.ready) document.fonts.ready.then(() => { for(const k in capCache) delete capCache[k]; redraw(); });
 updateAuto();
+// 앱을 켜면 저장된 장치에 바로 연결
+if(NATIVE){
+  updateSavedUI();
+  if(S.autoConnect !== false && savedDevice()) setTimeout(connect, 300);
+}
 </script>
 </body>
 </html>

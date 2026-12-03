@@ -10,29 +10,49 @@ final class ViewController: UIViewController, WKScriptMessageHandler {
     private var ble: BleManager!
 
     /// 웹 화면에 넣는 연결 코드 (페이지가 시작되기 전에 실행됨)
-    private static let bridgeScript = """
+    private static func bridgeScript(savedName: String) -> String {
+        let saved = (try? JSONSerialization.data(withJSONObject: [savedName]))
+            .flatMap { String(data: $0, encoding: .utf8) } ?? "[\"\"]"
+        let info = Bundle.main.infoDictionary
+        let ver = (info?["CFBundleShortVersionString"] as? String) ?? ""
+        let verJson = (try? JSONSerialization.data(withJSONObject: [ver]))
+            .flatMap { String(data: $0, encoding: .utf8) } ?? "[\"\"]"
+        return "window.__bleSavedInit = \(saved)[0];\nwindow.__appVersion = \(verJson)[0];\n" + bridgeBody
+    }
+
+    private static let bridgeBody = """
     (function(){
       var post = function(cmd, extra){
         var m = extra || {}; m.cmd = cmd;
         window.webkit.messageHandlers.ble.postMessage(m);
       };
       var connected = false;
+      var saved = window.__bleSavedInit || '';
       window.__bleSetConnected = function(v){ connected = !!v; };
+      window.__bleSetSaved = function(n){ saved = n || ''; };
       window.AndroidBle = {
         connect: function(){ post('connect'); },
+        chooseDevice: function(){ post('choose'); },
+        forgetDevice: function(){ post('forget'); },
+        getSavedDevice: function(){ return saved; },
         disconnect: function(){ post('disconnect'); },
         write: function(hex){ if(!connected) return false; post('write', {hex: String(hex)}); return true; },
         setAutoReconnect: function(on){ post('autoReconnect', {on: !!on}); },
         setKeepScreenOn: function(on){ post('keepScreenOn', {on: !!on}); },
         vibrate: function(ms){ post('vibrate', {ms: ms|0}); },
-        isConnected: function(){ return connected; }
+        isConnected: function(){ return connected; },
+        getVersion: function(){ return window.__appVersion || ''; }
       };
     })();
     """
 
     override func loadView() {
         let contents = WKUserContentController()
-        contents.addUserScript(WKUserScript(source: Self.bridgeScript,
+        // 저장된 장치가 있으면 이름(모르면 "BLE 장치"), 없으면 빈 문자열
+        let hasSaved = UserDefaults.standard.string(forKey: "ble.savedId") != nil
+        let storedName = UserDefaults.standard.string(forKey: "ble.savedName") ?? ""
+        let savedName = hasSaved ? (storedName.isEmpty ? "BLE 장치" : storedName) : ""
+        contents.addUserScript(WKUserScript(source: Self.bridgeScript(savedName: savedName),
                                             injectionTime: .atDocumentStart,
                                             forMainFrameOnly: true))
         contents.add(WeakMessageHandler(self), name: "ble")
@@ -70,7 +90,11 @@ final class ViewController: UIViewController, WKScriptMessageHandler {
               let cmd = body["cmd"] as? String else { return }
         switch cmd {
         case "connect":
-            ble.connect()
+            ble.connect(choose: false)
+        case "choose":
+            ble.connect(choose: true)
+        case "forget":
+            ble.forgetDevice()
         case "disconnect":
             ble.disconnect()
         case "write":

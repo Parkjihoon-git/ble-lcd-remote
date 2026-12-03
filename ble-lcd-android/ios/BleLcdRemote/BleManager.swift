@@ -14,8 +14,15 @@ final class BleManager: NSObject {
         CBUUID(string: "FFE1"),
         CBUUID(string: "6E400002-B5A3-F393-E0A9-E50E24DCCA9E"),
     ]
+    /// 이미 연결된 장치를 찾을 때 쓰는 서비스: HM-10/JDY(FFE0), Nordic UART, ESP32 예제, FFF0
+    private static let knownServices: [CBUUID] = [
+        CBUUID(string: "FFE0"),
+        CBUUID(string: "6E400001-B5A3-F393-E0A9-E50E24DCCA9E"),
+        CBUUID(string: "4FAFC201-1FB5-459E-8FCC-C5C9C331914B"),
+        CBUUID(string: "FFF0"),
+    ]
     private static let chunkSize = 20
-    private static let scanSeconds: TimeInterval = 15
+    private static let scanSeconds: TimeInterval = 20
     private static let connectTimeout: TimeInterval = 12
 
     private let js: (String) -> Void
@@ -38,6 +45,22 @@ final class BleManager: NSObject {
     private var writeQueue: [Data] = []
     private var waitingWriteResponse = false
 
+    // 마지막으로 연결한 장치 기억 (다음에는 선택 없이 바로 연결)
+    private let defaults = UserDefaults.standard
+    private var wantChoose = false        // true: 저장된 장치가 있어도 선택 창
+    private var tryingSaved = false
+    /// 저장된 장치 이름. 저장된 장치가 없으면 빈 문자열 (이름을 모르면 "BLE 장치")
+    var savedName: String {
+        guard savedId != nil else { return "" }
+        let n = defaults.string(forKey: "ble.savedName") ?? ""
+        return n.isEmpty ? "BLE 장치" : n
+    }
+    private var pendingName: String?          // 목록에서 고른 장치의 이름 (검색 신호에서 읽은 이름)
+    private var savedId: UUID? { defaults.string(forKey: "ble.savedId").flatMap(UUID.init(uuidString:)) }
+
+    /// 저장된 장치 이름이 바뀌면 알려줌 (화면에 넣는 연결 코드에 반영)
+    var onSavedChange: ((String) -> Void)?
+
     init(presenter: UIViewController, js: @escaping (String) -> Void) {
         self.presenter = presenter
         self.js = js
@@ -57,14 +80,18 @@ final class BleManager: NSObject {
     }
 
     private func emitState(_ state: String, _ msg: String = "") {
-        let name = peripheral?.name ?? ""
+        var name = peripheral?.name ?? ""
+        if name.isEmpty, let p = peripheral {
+            name = p.identifier == savedId ? savedName : (pendingName ?? "")
+        }
         js("window.__bleSetConnected && window.__bleSetConnected(\(isConnected));" +
            "window.bleOnState && window.bleOnState(\(quote(state)),\(quote(name)),\(quote(msg)))")
     }
 
     // MARK: - 연결 시작 (검색 → 장치 선택)
 
-    func connect() {
+    func connect(choose: Bool = false) {
+        wantChoose = choose
         if central == nil {
             // 처음 만들 때 블루투스 권한을 물어봄. 상태가 정해지면 검색 시작
             wantScan = true
@@ -80,7 +107,13 @@ final class BleManager: NSObject {
         switch central.state {
         case .poweredOn:
             wantScan = false
-            showPicker()
+            if !wantChoose, let id = savedId,
+               let p = central.retrievePeripherals(withIdentifiers: [id]).first {
+                connectTo(p, fromSaved: true)      // 저장된 장치로 바로 연결
+            } else {
+                showPicker()
+            }
+            wantChoose = false
         case .unknown, .resetting:
             break   // 상태가 정해지면 다시 호출됨
         case .poweredOff:
@@ -88,7 +121,7 @@ final class BleManager: NSObject {
             emitState("error", "블루투스를 켜주세요 (제어 센터 또는 설정)")
         case .unauthorized:
             wantScan = false
-            emitState("error", "설정 → BLE LCD 리모컨 → 블루투스를 허용해 주세요")
+            emitState("error", "설정 → YmLCD → 블루투스를 허용해 주세요")
         case .unsupported:
             wantScan = false
             emitState("error", "이 기기는 블루투스 LE를 지원하지 않아요")
@@ -99,27 +132,42 @@ final class BleManager: NSObject {
     }
 
     private func showPicker() {
-        guard let central = central, let presenter = presenter else { return }
+        guard central != nil, let presenter = presenter else { return }
         stopScan()
 
         let vc = ScanViewController()
-        vc.onSelect = { [weak self] p in
+        vc.onSelect = { [weak self] p, name in
             self?.stopScan()
             self?.scanVC = nil
-            self?.connectTo(p)
+            self?.pendingName = name
+            self?.connectTo(p, fromSaved: false)
         }
         vc.onCancel = { [weak self] in
             self?.stopScan()
             self?.scanVC = nil
             self?.emitState("cancelled")
         }
+        vc.onRescan = { [weak self] in self?.startScan() }
+        vc.savedId = savedId
         scanVC = vc
         let nav = UINavigationController(rootViewController: vc)
         nav.presentationController?.delegate = vc
         presenter.present(nav, animated: true)
+        startScan()
+    }
 
+    /// 목록을 비우고 검색 (처음 / "다시 찾기")
+    private func startScan() {
+        guard let central = central, central.state == .poweredOn else { return }
+        stopScan()
+        scanVC?.reset()
+        // 휴대폰이 이미 연결하고 있는 장치는 광고를 멈춰서 검색에 안 나옴 → 따로 목록에 넣음
+        for p in central.retrieveConnectedPeripherals(withServices: Self.knownServices) {
+            scanVC?.update(p, name: p.name, rssi: 0, connected: true)
+        }
+        // 중복 허용: 이름(스캔 응답)이 나중에 오는 장치도 이름이 채워지도록
         central.scanForPeripherals(withServices: nil,
-                                   options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
+                                   options: [CBCentralManagerScanOptionAllowDuplicatesKey: true])
         emitState("scanning")
         scanTimer = Timer.scheduledTimer(withTimeInterval: Self.scanSeconds, repeats: false) { [weak self] _ in
             self?.stopScan()
@@ -133,7 +181,7 @@ final class BleManager: NSObject {
         if let central = central, central.isScanning { central.stopScan() }
     }
 
-    private func connectTo(_ p: CBPeripheral) {
+    private func connectTo(_ p: CBPeripheral, fromSaved: Bool) {
         guard let central = central else { return }
         if let old = peripheral, old.identifier != p.identifier {
             manualDisconnect = true
@@ -143,6 +191,7 @@ final class BleManager: NSObject {
         peripheral = p
         p.delegate = self
         manualDisconnect = false
+        tryingSaved = fromSaved
         emitState("connecting")
         central.connect(p, options: nil)
 
@@ -151,8 +200,46 @@ final class BleManager: NSObject {
             guard let self = self, !self.isConnected, let p = self.peripheral else { return }
             self.manualDisconnect = true          // 시간 초과는 자동 재연결하지 않음
             self.central?.cancelPeripheralConnection(p)
-            self.emitState("error", "연결 시간이 초과됐어요")
+            if self.tryingSaved {
+                self.savedFailed()
+            } else {
+                self.emitState("error", "연결 시간이 초과됐어요")
+            }
         }
+    }
+
+    /// 저장된 장치로 바로 연결이 안 되면 장치 선택 창으로
+    private func savedFailed() {
+        tryingSaved = false
+        let name = savedName
+        emitState("error", "저장된 장치\(name.isEmpty ? "" : "(\(name))")에 연결하지 못했어요. 장치를 선택하세요")
+        showPicker()
+    }
+
+    func forgetDevice() {
+        defaults.removeObject(forKey: "ble.savedId")
+        defaults.removeObject(forKey: "ble.savedName")
+        emitSaved()
+    }
+
+    private func saveDevice(_ p: CBPeripheral) {
+        let sameAsSaved = p.identifier == savedId
+        let stored = defaults.string(forKey: "ble.savedName") ?? ""
+        let name: String
+        if let n = p.name, !n.isEmpty { name = n }
+        else if let n = pendingName, !n.isEmpty { name = n }
+        else if sameAsSaved, !stored.isEmpty { name = stored }
+        else { name = "BLE 장치" }
+        defaults.set(p.identifier.uuidString, forKey: "ble.savedId")
+        defaults.set(name, forKey: "ble.savedName")
+        emitSaved()
+    }
+
+    private func emitSaved() {
+        let n = savedName
+        onSavedChange?(n)
+        js("window.__bleSetSaved && window.__bleSetSaved(\(quote(n)));" +
+           "window.bleOnSaved && window.bleOnSaved(\(quote(n)))")
     }
 
     func disconnect() {
@@ -194,6 +281,8 @@ final class BleManager: NSObject {
 
         writeChar = preferred ?? firstWritable
         isConnected = true
+        tryingSaved = false
+        saveDevice(p)
         emitState("connected")
         js("window.bleOnReady && window.bleOnReady(\(notifyCount > 0),\(writeChar != nil))")
     }
@@ -255,8 +344,9 @@ extension BleManager: CBCentralManagerDelegate {
     func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
                         advertisementData: [String: Any], rssi RSSI: NSNumber) {
         let name = (advertisementData[CBAdvertisementDataLocalNameKey] as? String) ?? peripheral.name
-        guard let n = name, !n.isEmpty else { return }   // 이름 없는 장치는 목록에서 뺌
-        scanVC?.update(peripheral, name: n, rssi: RSSI.intValue)
+        let rssi = RSSI.intValue
+        guard rssi != 127 else { return }               // 127 = 신호 세기 알 수 없음
+        scanVC?.update(peripheral, name: name, rssi: rssi)
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
@@ -269,6 +359,10 @@ extension BleManager: CBCentralManagerDelegate {
         guard peripheral.identifier == self.peripheral?.identifier else { return }
         connectTimer?.invalidate()
         resetLink()
+        if tryingSaved {
+            savedFailed()
+            return
+        }
         emitState("error", "연결하지 못했어요" + (error.map { ": \($0.localizedDescription)" } ?? ""))
     }
 

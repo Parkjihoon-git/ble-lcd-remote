@@ -14,6 +14,7 @@ import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.Context
+import android.content.DialogInterface
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -46,7 +47,8 @@ class BleManager(
             UUID.fromString("6e400002-b5a3-f393-e0a9-e50e24dcca9e")
         )
         private const val CHUNK = 20
-        private const val SCAN_MS = 15_000L
+        private const val SCAN_MS = 20_000L
+        private const val SAVED_SCAN_MS = 10_000L
         private const val CONNECT_TIMEOUT_MS = 12_000L
         private const val MAX_RECONNECT = 6
     }
@@ -65,19 +67,154 @@ class BleManager(
     private var manualDisconnect = false
     private var reconnectAttempt = 0
 
+    // =============== 마지막으로 연결한 장치 기억 ===============
+    private val prefs = activity.getSharedPreferences("ble", Context.MODE_PRIVATE)
+    /** 저장된 장치 이름. 저장된 장치가 없으면 빈 문자열 (이름을 모르면 "BLE 장치") */
+    val savedName: String
+        get() {
+            if (prefs.getString("address", null) == null) return ""
+            return prefs.getString("name", null)?.takeIf { it.isNotBlank() } ?: "BLE 장치"
+        }
+    private var pendingName: String? = null   // 목록에서 고른 장치의 이름 (검색 신호에서 읽은 이름)
+    private val savedAddress: String? get() = prefs.getString("address", null)
+    private var tryingSaved = false       // 저장된 장치로 바로 연결 시도 중
+    private var everConnected = false     // 이번 연결 시도에서 한 번이라도 연결됐는지
+
+    /** 저장된 장치로 바로 연결 실패 시 장치 선택 창을 띄워 달라고 화면에 요청 */
+    var requestPicker: (() -> Unit)? = null
+
+    /** 저장된 장치가 있으면 선택 창 없이 바로 연결. 저장된 장치가 없으면 false */
+    fun connectSaved(): Boolean {
+        val addr = savedAddress ?: return false
+        val a = adapter ?: return false
+        if (!BluetoothAdapter.checkBluetoothAddress(addr)) {
+            forgetDevice()
+            return false
+        }
+        savedRetries = 0
+        if (needsScanForSaved) return startSavedScan(addr)
+        val d = try { a.getRemoteDevice(addr) } catch (e: Exception) { return false }
+        connectTo(d, fromSaved = true)
+        return true
+    }
+
+    /**
+     * Android 7 이하(갤럭시 노트5 등)는 주소만으로 바로 연결하면 실패(오류 133)하는 경우가 많아서
+     * 저장된 장치를 먼저 검색으로 찾은 뒤 연결함. 이 방식은 위치(GPS)가 켜져 있어야 함.
+     */
+    val needsScanForSaved: Boolean get() = Build.VERSION.SDK_INT < Build.VERSION_CODES.O
+
+    private var savedScanning = false
+    private var savedRetries = 0
+
+    private val savedScanCallback = object : ScanCallback() {
+        override fun onScanResult(callbackType: Int, result: ScanResult) {
+            main.post { onSavedScanResult(result) }
+        }
+
+        override fun onBatchScanResults(results: MutableList<ScanResult>) {
+            main.post { results.forEach { onSavedScanResult(it) } }
+        }
+
+        override fun onScanFailed(errorCode: Int) {
+            main.post {
+                stopSavedScan()
+                savedFailed("저장된 장치를 찾지 못했어요 (검색 오류 $errorCode)")
+            }
+        }
+    }
+
+    private val savedScanTimeout = Runnable {
+        if (savedScanning) {
+            stopSavedScan()
+            savedFailed("저장된 장치${if (savedName.isNotBlank()) "($savedName)" else ""}를 찾지 못했어요. 장치 전원을 확인하거나 장치를 선택하세요")
+        }
+    }
+
+    private fun startSavedScan(addr: String): Boolean {
+        val scanner = adapter?.bluetoothLeScanner ?: return false
+        stopScan()
+        stopSavedScan()
+        main.removeCallbacks(reconnectRunnable)
+        closeGatt()
+        device = null
+        manualDisconnect = false
+        emitState("connecting", savedName, "")
+        val settings = ScanSettings.Builder()
+            .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+            .build()
+        return try {
+            scanner.startScan(null, settings, savedScanCallback)
+            savedScanning = true
+            main.postDelayed(savedScanTimeout, SAVED_SCAN_MS)
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    private fun onSavedScanResult(r: ScanResult) {
+        if (!savedScanning || r.device.address != savedAddress) return
+        stopSavedScan()
+        connectTo(r.device, fromSaved = true)     // 검색으로 찾은 장치 객체로 연결
+    }
+
+    private fun stopSavedScan() {
+        main.removeCallbacks(savedScanTimeout)
+        if (savedScanning) {
+            try { adapter?.bluetoothLeScanner?.stopScan(savedScanCallback) } catch (e: Exception) { }
+            savedScanning = false
+        }
+    }
+
+    /** 저장된 장치에 연결 못 함 → 안내 후 장치 선택 창 */
+    private fun savedFailed(msg: String) {
+        tryingSaved = false
+        device = null
+        emitState("error", "", msg)
+        requestPicker?.invoke()
+    }
+
+    fun forgetDevice() {
+        prefs.edit().clear().apply()
+        emitSaved()
+    }
+
+    private fun saveDevice(d: BluetoothDevice) {
+        val sameAsSaved = d.address == savedAddress
+        val name = (try { d.name } catch (e: SecurityException) { null })?.takeIf { it.isNotBlank() }
+            ?: pendingName?.takeIf { it.isNotBlank() }
+            ?: (if (sameAsSaved) prefs.getString("name", null)?.takeIf { it.isNotBlank() } else null)
+            ?: "BLE 장치"
+        prefs.edit().putString("address", d.address).putString("name", name).apply()
+        emitSaved()
+    }
+
+    fun emitSaved() {
+        js("window.bleOnSaved && window.bleOnSaved(${q(savedName)})")
+    }
+
     // =============== 알림 ===============
     fun emitState(state: String, name: String, msg: String) {
         js("window.bleOnState && window.bleOnState(${q(state)},${q(name)},${q(msg)})")
     }
 
     private fun q(s: String): String = JSONObject.quote(s)
-    private fun deviceName(): String = try { device?.name ?: "" } catch (e: SecurityException) { "" }
+    private fun deviceName(): String {
+        val n = try { device?.name } catch (e: SecurityException) { null }
+        if (!n.isNullOrBlank()) return n
+        // 바로 연결한 장치는 이름을 아직 모를 수 있어서 저장된 이름을 씀
+        return if (device != null && device?.address == savedAddress) savedName else (pendingName ?: "")
+    }
 
     // =============== 검색 + 장치 선택 창 ===============
     private var scanning = false
     private var dialog: AlertDialog? = null
     private var listAdapter: ArrayAdapter<String>? = null
-    private val found = LinkedHashMap<String, Pair<BluetoothDevice, String>>()   // 주소 -> (장치, 표시 글)
+
+    private class Found(val device: BluetoothDevice, var name: String?, var rssi: Int, val connected: Boolean)
+    private val found = LinkedHashMap<String, Found>()     // 주소 -> 장치
+    private var shown: List<Found> = emptyList()           // 화면 목록 순서 (누른 항목 찾기용)
 
     private val scanCallback = object : ScanCallback() {
         override fun onScanResult(callbackType: Int, result: ScanResult) {
@@ -103,33 +240,58 @@ class BleManager(
     }
 
     fun startScanAndPick() {
-        val scanner = adapter?.bluetoothLeScanner
-        if (scanner == null) {
+        stopSavedScan()
+        if (adapter?.bluetoothLeScanner == null) {
             emitState("error", "", "블루투스를 켜주세요")
             return
         }
         stopScan()
         found.clear()
+        shown = emptyList()
         val list = ArrayAdapter(activity, android.R.layout.simple_list_item_1, ArrayList<String>())
         listAdapter = list
 
         dialog?.dismiss()
-        dialog = AlertDialog.Builder(activity)
+        val dlg = AlertDialog.Builder(activity)
             .setTitle("장치 찾는 중…")
             .setAdapter(list) { _, which ->
-                val entry = found.values.elementAtOrNull(which) ?: return@setAdapter
+                val entry = shown.getOrNull(which) ?: return@setAdapter
                 stopScan()
-                connectTo(entry.first)
+                pendingName = entry.name
+                connectTo(entry.device, fromSaved = false)
             }
             .setNegativeButton("취소") { _, _ ->
                 stopScan()
                 emitState("cancelled", "", "")
             }
+            .setNeutralButton("다시 찾기", null)
             .setOnCancelListener {
                 stopScan()
                 emitState("cancelled", "", "")
             }
-            .show()
+            .create()
+        // "다시 찾기"는 창을 닫지 않고 목록을 비운 뒤 다시 검색
+        dlg.setOnShowListener {
+            dlg.getButton(DialogInterface.BUTTON_NEUTRAL)?.setOnClickListener { restartScan() }
+        }
+        dialog = dlg
+        dlg.show()
+        restartScan()
+    }
+
+    private fun restartScan() {
+        val scanner = adapter?.bluetoothLeScanner ?: return
+        stopScan()
+        found.clear()
+        // 휴대폰이 이미 연결하고 있는 장치는 광고를 멈춰서 검색에 안 나옴 → 따로 목록에 넣음
+        try {
+            val bm = activity.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
+            for (d in bm.getConnectedDevices(BluetoothProfile.GATT)) {
+                val n = try { d.name } catch (e: SecurityException) { null }
+                found[d.address] = Found(d, n, 0, connected = true)
+            }
+        } catch (e: Exception) { }
+        refreshList()
 
         val settings = ScanSettings.Builder()
             .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
@@ -137,6 +299,7 @@ class BleManager(
         try {
             scanner.startScan(null, settings, scanCallback)
             scanning = true
+            dialog?.setTitle("장치 찾는 중…")
             emitState("scanning", "", "")
             main.postDelayed(scanTimeout, SCAN_MS)
         } catch (e: Exception) {
@@ -147,14 +310,41 @@ class BleManager(
 
     private fun addResult(r: ScanResult) {
         val d = r.device
-        val name = r.scanRecord?.deviceName ?: (try { d.name } catch (e: SecurityException) { null })
-        if (name.isNullOrBlank()) return            // 이름 없는 장치는 목록에서 뺌
-        found[d.address] = d to "$name\n${d.address}   ${r.rssi} dBm"
-        val list = listAdapter ?: return
-        list.clear()
-        list.addAll(found.values.map { it.second })
-        list.notifyDataSetChanged()
+        val name = r.scanRecord?.deviceName?.takeIf { it.isNotBlank() }
+            ?: (try { d.name } catch (e: SecurityException) { null })?.takeIf { it.isNotBlank() }
+        val f = found[d.address]
+        if (f == null) {
+            found[d.address] = Found(d, name, r.rssi, connected = false)
+        } else {
+            if (name != null) f.name = name           // 이름은 나중 패킷(스캔 응답)에 올 때가 많음
+            f.rssi = r.rssi
+        }
+        refreshList()
         if (scanning) dialog?.setTitle("장치 선택 (찾는 중…)")
+    }
+
+    /** 이미 연결됨 → 저장된 장치 → 이름 있는 장치(신호 센 순) → 이름 없는 장치 순으로 보여줌 */
+    private fun refreshList() {
+        val list = listAdapter ?: return
+        val saved = savedAddress
+        shown = found.values.sortedWith(
+            compareByDescending<Found> { it.connected }
+                .thenByDescending { it.device.address == saved }
+                .thenByDescending { it.name != null }
+                .thenByDescending { it.rssi }
+        )
+        list.clear()
+        list.addAll(shown.map { f ->
+            val title = f.name ?: "(이름 없음)"
+            val tag = when {
+                f.connected -> "   · 이미 연결됨"
+                f.device.address == saved -> "   · 저장된 장치"
+                else -> ""
+            }
+            val signal = if (f.connected) "" else "   ${f.rssi} dBm"
+            "$title$tag\n${f.device.address}$signal"
+        })
+        list.notifyDataSetChanged()
     }
 
     private fun stopScan() {
@@ -166,10 +356,19 @@ class BleManager(
     }
 
     // =============== 연결 ===============
-    private fun connectTo(d: BluetoothDevice) {
+    private fun connectTo(d: BluetoothDevice, fromSaved: Boolean) {
         main.removeCallbacks(reconnectRunnable)
+        main.removeCallbacks(connectTimeout)
         closeGatt()
+        // 이전 연결 상태 정리 (다른 장치로 바꿀 때)
+        isConnected = false
+        writeChar = null
+        queue.clear()
+        busy = false
+        main.removeCallbacks(opTimeout)
         device = d
+        tryingSaved = fromSaved
+        everConnected = false
         manualDisconnect = false
         reconnectAttempt = 0
         emitState("connecting", deviceName(), "")
@@ -203,6 +402,7 @@ class BleManager(
     }
 
     fun disconnect() {
+        stopSavedScan()
         manualDisconnect = true
         main.removeCallbacks(reconnectRunnable)
         main.removeCallbacks(connectTimeout)
@@ -211,6 +411,7 @@ class BleManager(
     }
 
     fun close() {
+        stopSavedScan()
         manualDisconnect = true
         main.removeCallbacks(reconnectRunnable)
         main.removeCallbacks(connectTimeout)
@@ -234,6 +435,20 @@ class BleManager(
         queue.clear()
         busy = false
         main.removeCallbacks(opTimeout)
+
+        // 저장된 장치로 바로 연결했는데 한 번도 연결되지 않음 → 장치 선택 창으로
+        if (tryingSaved && !everConnected && !manualDisconnect) {
+            // 구형 폰은 첫 연결이 오류(133)로 실패하는 일이 잦아서 한 번 더 시도
+            if (savedRetries < 2 && device != null) {
+                savedRetries++
+                emitState("connecting", deviceName(), "")
+                main.postDelayed({ if (tryingSaved && !manualDisconnect) openGatt() }, 800)
+                return
+            }
+            val name = savedName
+            savedFailed("저장된 장치${if (name.isNotBlank()) "($name)" else ""}에 연결하지 못했어요. 장치를 선택하세요")
+            return
+        }
 
         if (!manualDisconnect && autoReconnect && device != null && reconnectAttempt < MAX_RECONNECT) {
             reconnectAttempt++
@@ -351,6 +566,9 @@ class BleManager(
         writeChar = preferred ?: firstWritable
         isConnected = true
         reconnectAttempt = 0
+        everConnected = true
+        tryingSaved = false
+        saveDevice(g.device)        // 다음에는 선택 없이 바로 연결
         emitState("connected", deviceName(), "")
         val hasNotify = notifyCount > 0
         val hasWrite = writeChar != null

@@ -11,7 +11,9 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.location.LocationManager
 import android.os.Build
+import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -23,6 +25,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.location.LocationManagerCompat
@@ -41,6 +44,17 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var webView: WebView
     private lateinit var ble: BleManager
+
+    /** true: 저장된 장치가 있어도 장치 선택 창을 띄움 ("다른 장치 선택") */
+    private var forcePicker = false
+
+    /** 부팅 때 자동으로 열렸으면, 블루투스가 켜질 때까지 잠깐 기다렸다가 연결 */
+    private var launchedAt = 0L
+    private var fromBoot = false
+    private var btWaitTries = 0
+
+    private val notiPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { notifyAutoStart() }
 
     private val permissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
@@ -72,6 +86,9 @@ class MainActivity : AppCompatActivity() {
         root.addView(webView, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         setContentView(root)
+        launchedAt = System.currentTimeMillis()
+        fromBoot = intent?.getBooleanExtra(AutoStart.EXTRA_FROM_BOOT, false) == true
+        AutoStart.cancelNotification(this)
 
         WindowInsetsControllerCompat(window, root).apply {
             isAppearanceLightStatusBars = !night       // 밝은 배경이면 상태바 아이콘을 어둡게
@@ -87,6 +104,11 @@ class MainActivity : AppCompatActivity() {
 
         ble = BleManager(this) { script ->
             runOnUiThread { if (!isDestroyed) webView.evaluateJavascript(script, null) }
+        }
+        // 저장된 장치로 바로 연결이 안 되면 장치 선택 창을 띄움
+        ble.requestPicker = {
+            forcePicker = true
+            ensureReadyThenScan()
         }
 
         // assets 폴더를 https 주소로 제공 (localStorage·폰트가 안정적으로 동작)
@@ -114,6 +136,52 @@ class MainActivity : AppCompatActivity() {
         webView.loadUrl("https://appassets.androidplatform.net/assets/index.html")
     }
 
+    override fun onResume() {
+        super.onResume()
+        // "다른 앱 위에 표시" 설정 화면에서 돌아왔을 때 상태를 다시 알려줌
+        if (::webView.isInitialized) notifyAutoStart()
+    }
+
+    private fun notifyAutoStart() {
+        val st = AutoStart.status(this)
+        webView.evaluateJavascript("window.bleOnAutoStart && window.bleOnAutoStart('$st')", null)
+    }
+
+    /** 자동 실행 켜기: 필요한 권한을 차례로 안내 */
+    private fun enableAutoStart(on: Boolean) {
+        AutoStart.setEnabled(this, on)
+        if (on && !AutoStart.canLaunchDirectly(this)) {
+            AlertDialog.Builder(this)
+                .setTitle("다른 앱 위에 표시 허용")
+                .setMessage("Android 10 이상에서는 휴대폰이 켜질 때 앱을 바로 열려면 " +
+                    "'다른 앱 위에 표시' 권한이 필요해요.\n\n" +
+                    "다음 화면에서 'YmLCD'을 찾아 허용해 주세요.\n\n" +
+                    "허용하지 않으면 켜질 때 '탭해서 열기' 알림만 떠요.")
+                .setPositiveButton("허용하러 가기") { _, _ -> openOverlaySettings() }
+                .setNegativeButton("알림으로 열기") { _, _ -> askNotificationPermission() }
+                .show()
+        } else if (on) {
+            askNotificationPermission()
+        }
+        notifyAutoStart()
+    }
+
+    private fun openOverlaySettings() {
+        try {
+            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+        } catch (e: Exception) {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+        }
+    }
+
+    private fun askNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(
+                this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notiPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
     override fun onDestroy() {
         ble.close()
         webView.removeJavascriptInterface("AndroidBle")
@@ -125,7 +193,43 @@ class MainActivity : AppCompatActivity() {
     inner class Bridge {
         @JavascriptInterface
         fun connect() {
-            runOnUiThread { startConnectFlow() }
+            runOnUiThread { startConnectFlow(choose = false) }
+        }
+
+        /** 저장된 장치를 무시하고 장치 선택 창을 띄움 */
+        @JavascriptInterface
+        fun chooseDevice() {
+            runOnUiThread { startConnectFlow(choose = true) }
+        }
+
+        @JavascriptInterface
+        fun forgetDevice() {
+            runOnUiThread { ble.forgetDevice() }
+        }
+
+        /** 저장된 장치 이름 (없으면 빈 문자열) */
+        @JavascriptInterface
+        fun getSavedDevice(): String = ble.savedName
+
+        /** 화면 제목 옆에 보여줄 앱 버전 (build.gradle의 versionName) */
+        @JavascriptInterface
+        fun getVersion(): String = try {
+            @Suppress("DEPRECATION")
+            packageManager.getPackageInfo(packageName, 0).versionName ?: ""
+        } catch (e: Exception) { "" }
+
+        /** 휴대폰이 켜지면 자동 실행: off / ok / need_overlay */
+        @JavascriptInterface
+        fun getAutoStart(): String = AutoStart.status(this@MainActivity)
+
+        @JavascriptInterface
+        fun setAutoStart(on: Boolean) {
+            runOnUiThread { enableAutoStart(on) }
+        }
+
+        @JavascriptInterface
+        fun openAutoStartPermission() {
+            runOnUiThread { openOverlaySettings() }
         }
 
         @JavascriptInterface
@@ -170,7 +274,8 @@ class MainActivity : AppCompatActivity() {
             arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
         }
 
-    private fun startConnectFlow() {
+    private fun startConnectFlow(choose: Boolean) {
+        forcePicker = choose
         val missing = requiredPermissions().filter {
             ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
         }
@@ -189,16 +294,29 @@ class MainActivity : AppCompatActivity() {
             return
         }
         if (!adapter.isEnabled) {
+            // 부팅 직후에는 블루투스가 아직 켜지는 중일 수 있음 → 최대 20초 기다렸다가 다시 시도
+            if (fromBoot && btWaitTries < 10 && System.currentTimeMillis() - launchedAt < 60_000) {
+                btWaitTries++
+                ble.emitState("connecting", ble.savedName, "")
+                webView.postDelayed({ ensureReadyThenScan() }, 2000)
+                return
+            }
             enableBtLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
             return
         }
         // Android 11 이하는 위치(GPS)가 꺼져 있으면 BLE 검색 결과가 나오지 않음
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
-            val lm = getSystemService(Context.LOCATION_SERVICE) as LocationManager
-            if (!LocationManagerCompat.isLocationEnabled(lm)) {
-                ble.emitState("error", "", "Android 11 이하에서는 위치(GPS)를 켜야 장치를 찾을 수 있어요")
-                return
-            }
+        val locationOk = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ||
+            LocationManagerCompat.isLocationEnabled(getSystemService(Context.LOCATION_SERVICE) as LocationManager)
+
+        // 마지막으로 연결한 장치가 있으면 선택 창 없이 바로 연결
+        // (Android 8 이상은 검색 없이 바로, Android 7 이하는 저장된 장치만 짧게 검색해서 연결)
+        if (!forcePicker && ble.savedName.isNotEmpty() && (!ble.needsScanForSaved || locationOk)) {
+            if (ble.connectSaved()) return
+        }
+        forcePicker = false
+        if (!locationOk) {
+            ble.emitState("error", "", "위치(GPS)를 켜야 장치를 찾고 연결할 수 있어요 (Android 11 이하)")
+            return
         }
         ble.startScanAndPick()
     }
