@@ -659,7 +659,10 @@ async function connect() {
   const extra = S.svcs.split(",").map(parseUuid).filter(Boolean);
   try {
     setState("busy", "장치 선택 중…");
-    device = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: [.../* @__PURE__ */ new Set([...DEFAULT_SERVICES, ...extra])] });
+    device = await navigator.bluetooth.requestDevice({
+      filters: ["YMB-", "ymb-", "Ymb-"].map((p) => ({ namePrefix: p })),
+      optionalServices: [.../* @__PURE__ */ new Set([...DEFAULT_SERVICES, ...extra])]
+    });
     device.addEventListener("gattserverdisconnected", onDisconnected);
     await openGatt();
   } catch (e) {

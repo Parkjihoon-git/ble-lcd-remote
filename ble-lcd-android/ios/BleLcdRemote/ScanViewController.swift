@@ -16,11 +16,13 @@ final class ScanViewController: UITableViewController, UIAdaptivePresentationCon
         let connected: Bool
     }
     private var items: [Item] = []
+    /// 화면에 보여주는 장치: 이름이 YMB- 로 시작하는 것만 (주변 장치가 너무 많아서)
+    private var shown: [Item] { items.filter { Self.isOurDevice($0.name) } }
     private var finished = false
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = "장치 찾는 중…"
+        title = "YMB 장치 찾는 중…"
         navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .cancel,
                                                            target: self,
                                                            action: #selector(cancelTapped))
@@ -35,7 +37,7 @@ final class ScanViewController: UITableViewController, UIAdaptivePresentationCon
         items.removeAll()
         finished = false
         if isViewLoaded {
-            title = "장치 찾는 중…"
+            title = "YMB 장치 찾는 중…"
             tableView.reloadData()
         }
     }
@@ -50,7 +52,7 @@ final class ScanViewController: UITableViewController, UIAdaptivePresentationCon
         }
         sortItems()
         if isViewLoaded {
-            title = finished ? "장치 선택" : "장치 선택 (찾는 중…)"
+            title = shown.isEmpty ? (finished ? "YMB 장치를 찾지 못했어요" : "YMB 장치 찾는 중…") : (finished ? "장치 선택" : "장치 선택 (찾는 중…)")
             tableView.reloadData()
         }
     }
@@ -78,7 +80,7 @@ final class ScanViewController: UITableViewController, UIAdaptivePresentationCon
 
     func scanFinished() {
         finished = true
-        if isViewLoaded { title = items.isEmpty ? "장치를 찾지 못했어요" : "장치 선택" }
+        if isViewLoaded { title = shown.isEmpty ? "YMB 장치를 찾지 못했어요" : "장치 선택" }
     }
 
     @objc private func cancelTapped() {
@@ -98,14 +100,14 @@ final class ScanViewController: UITableViewController, UIAdaptivePresentationCon
     // MARK: - 표
 
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        items.count
+        shown.count
     }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = tableView.dequeueReusableCell(withIdentifier: "cell")
             ?? UITableViewCell(style: .subtitle, reuseIdentifier: "cell")
-        let item = items[indexPath.row]
-        cell.textLabel?.text = (Self.isOurDevice(item.name) ? "★ " : "") + (item.name ?? "(이름 없음)")
+        let item = shown[indexPath.row]
+        cell.textLabel?.text = item.name ?? "(이름 없음)"
         cell.textLabel?.textColor = item.name == nil ? .secondaryLabel : .label
         var detail: [String] = []
         if item.connected { detail.append("이미 연결됨") }
@@ -119,7 +121,7 @@ final class ScanViewController: UITableViewController, UIAdaptivePresentationCon
 
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        let item = items[indexPath.row]
+        let item = shown[indexPath.row]
         dismiss(animated: true)
         onSelect?(item.peripheral, item.name)
     }

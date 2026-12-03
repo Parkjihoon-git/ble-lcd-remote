@@ -240,7 +240,7 @@ class BleManager(
 
     private val scanTimeout = Runnable {
         stopScan()
-        dialog?.setTitle(if (found.isEmpty()) "장치를 찾지 못했어요" else "장치 선택")
+        dialog?.setTitle(if (shown.isEmpty()) "YMB 장치를 찾지 못했어요" else "장치 선택")
     }
 
     fun startScanAndPick() {
@@ -257,7 +257,7 @@ class BleManager(
 
         dialog?.dismiss()
         val dlg = AlertDialog.Builder(activity)
-            .setTitle("장치 찾는 중…")
+            .setTitle("YMB 장치 찾는 중…")
             .setAdapter(list) { _, which ->
                 val entry = shown.getOrNull(which) ?: return@setAdapter
                 stopScan()
@@ -303,7 +303,7 @@ class BleManager(
         try {
             scanner.startScan(null, settings, scanCallback)
             scanning = true
-            dialog?.setTitle("장치 찾는 중…")
+            dialog?.setTitle("YMB 장치 찾는 중…")
             emitState("scanning", "", "")
             main.postDelayed(scanTimeout, SCAN_MS)
         } catch (e: Exception) {
@@ -324,14 +324,14 @@ class BleManager(
             f.rssi = r.rssi
         }
         refreshList()
-        if (scanning) dialog?.setTitle("장치 선택 (찾는 중…)")
+        if (scanning && shown.isNotEmpty()) dialog?.setTitle("장치 선택 (찾는 중…)")
     }
 
-    /** 이미 연결됨 → 저장된 장치 → YMB- 장치 → 이름 있는 장치(신호 센 순) → 이름 없는 장치 순으로 보여줌 */
+    /** 이름이 YMB- 로 시작하는 장치만 보여줌 (이미 연결됨 → 저장된 장치 → 신호 센 순) */
     private fun refreshList() {
         val list = listAdapter ?: return
         val saved = savedAddress
-        shown = found.values.sortedWith(
+        shown = found.values.filter { isOurDevice(it.name) }.sortedWith(
             compareByDescending<Found> { it.connected }
                 .thenByDescending { it.device.address == saved }
                 .thenByDescending { isOurDevice(it.name) }
@@ -340,7 +340,7 @@ class BleManager(
         )
         list.clear()
         list.addAll(shown.map { f ->
-            val title = (if (isOurDevice(f.name)) "★ " else "") + (f.name ?: "(이름 없음)")
+            val title = f.name ?: "(이름 없음)"
             val tag = when {
                 f.connected -> "   · 이미 연결됨"
                 f.device.address == saved -> "   · 저장된 장치"
