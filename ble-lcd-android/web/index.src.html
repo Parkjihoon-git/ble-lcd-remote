@@ -527,7 +527,9 @@ async function connect(){
     setState('busy', '장치 선택 중…');
     // 이름이 YMB 로 시작하는 장치만 목록에 보여줌 (YMB01, YMB-A 등. 대소문자 구분하므로 흔한 표기를 모두 넣음)
     device = await navigator.bluetooth.requestDevice({
-      filters: ['YMB', 'ymb', 'Ymb', 'YMb', 'yMB', 'yMb', 'ymB', 'YmB'].map(p => ({ namePrefix: p })),
+      // 이름을 광고하지 않는 시리얼 BLE 모듈(HM-10/JDY FFE0, Nordic UART)도 목록에 나오게 서비스 필터도 함께
+      filters: ['YMB', 'ymb', 'Ymb', 'YMb', 'yMB', 'yMb', 'ymB', 'YmB'].map(p => ({ namePrefix: p }))
+        .concat([{ services: ['0000ffe0-0000-1000-8000-00805f9b34fb'] }, { services: ['6e400001-b5a3-f393-e0a9-e50e24dcca9e'] }]),
       optionalServices: [...new Set([...DEFAULT_SERVICES, ...extra])]
     });
     device.addEventListener('gattserverdisconnected', onDisconnected);

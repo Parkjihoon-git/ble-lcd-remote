@@ -18,6 +18,8 @@ import android.content.DialogInterface
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.ParcelUuid
+import android.widget.Toast
 import android.widget.ArrayAdapter
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -52,6 +54,12 @@ class BleManager(
         val OUR_PREFIXES = listOf("YMB")
         fun isOurDevice(name: String?): Boolean =
             name != null && OUR_PREFIXES.any { name.trim().startsWith(it, ignoreCase = true) }
+        /** 시리얼(UART) BLE 모듈이 광고하는 서비스: HM-10/JDY(FFE0), FFF0, Nordic UART — 이름이 안 오는 장치도 보여주기 위함 */
+        private val UART_SERVICES: Set<ParcelUuid> = setOf(
+            ParcelUuid.fromString("0000ffe0-0000-1000-8000-00805f9b34fb"),
+            ParcelUuid.fromString("0000fff0-0000-1000-8000-00805f9b34fb"),
+            ParcelUuid.fromString("6e400001-b5a3-f393-e0a9-e50e24dcca9e")
+        )
         private const val SAVED_SCAN_MS = 10_000L
         private const val CONNECT_TIMEOUT_MS = 12_000L
         private const val MAX_RECONNECT = 6
@@ -216,7 +224,10 @@ class BleManager(
     private var dialog: AlertDialog? = null
     private var listAdapter: ArrayAdapter<String>? = null
 
-    private class Found(val device: BluetoothDevice, var name: String?, var rssi: Int, val connected: Boolean)
+    private class Found(val device: BluetoothDevice, var name: String?, var rssi: Int, val connected: Boolean) {
+        var uart = false     // 시리얼 BLE 모듈 서비스를 광고함
+    }
+    private var showAll = false   // true: 모든 장치 / false: YMB 장치(+이름 모르는 시리얼 모듈)만
     private val found = LinkedHashMap<String, Found>()     // 주소 -> 장치
     private var shown: List<Found> = emptyList()           // 화면 목록 순서 (누른 항목 찾기용)
 
@@ -241,6 +252,24 @@ class BleManager(
     private val scanTimeout = Runnable {
         stopScan()
         dialog?.setTitle(if (shown.isEmpty()) "YMB 장치를 찾지 못했어요" else "장치 선택")
+        if (shown.isEmpty() && !showAll) explainNotFound()
+    }
+
+    /** YMB 장치가 안 보일 때 이유 안내: 휴대폰에 '일반 블루투스'로 등록된 YMB 장치가 있으면 BLE가 아니라서 못 찾음 */
+    private fun explainNotFound() {
+        val classic = try {
+            adapter?.bondedDevices.orEmpty().filter {
+                isOurDevice(try { it.name } catch (e: SecurityException) { null }) &&
+                    it.type == BluetoothDevice.DEVICE_TYPE_CLASSIC
+            }
+        } catch (e: Exception) { emptyList() }
+        val msg = if (classic.isNotEmpty()) {
+            "${classic.joinToString { it.name ?: it.address }} 은(는) 일반 블루투스(SPP) 장치로 등록돼 있어요. " +
+                "이 앱은 BLE 장치만 연결할 수 있어요. 장치의 BLE 기능을 켜거나 BLE 이름을 확인해 주세요."
+        } else {
+            "YMB 장치가 BLE 신호를 보내지 않거나 이름을 알려주지 않고 있어요. '모두 보기'를 눌러 목록에서 찾아보세요."
+        }
+        Toast.makeText(activity, msg, Toast.LENGTH_LONG).show()
     }
 
     fun startScanAndPick() {
@@ -269,6 +298,7 @@ class BleManager(
                 emitState("cancelled", "", "")
             }
             .setNeutralButton("다시 찾기", null)
+            .setPositiveButton(if (showAll) "YMB만 보기" else "모두 보기", null)
             .setOnCancelListener {
                 stopScan()
                 emitState("cancelled", "", "")
@@ -277,6 +307,12 @@ class BleManager(
         // "다시 찾기"는 창을 닫지 않고 목록을 비운 뒤 다시 검색
         dlg.setOnShowListener {
             dlg.getButton(DialogInterface.BUTTON_NEUTRAL)?.setOnClickListener { restartScan() }
+            // "모두 보기" ↔ "YMB만 보기": 창을 닫지 않고 목록만 바꿈
+            dlg.getButton(DialogInterface.BUTTON_POSITIVE)?.setOnClickListener { b ->
+                showAll = !showAll
+                (b as? android.widget.Button)?.text = if (showAll) "YMB만 보기" else "모두 보기"
+                refreshList()
+            }
         }
         dialog = dlg
         dlg.show()
@@ -317,9 +353,11 @@ class BleManager(
         val name = r.scanRecord?.deviceName?.takeIf { it.isNotBlank() }
             ?: (try { d.name } catch (e: SecurityException) { null })?.takeIf { it.isNotBlank() }
         val f = found[d.address]
+        val uart = r.scanRecord?.serviceUuids?.any { it in UART_SERVICES } == true
         if (f == null) {
-            found[d.address] = Found(d, name, r.rssi, connected = false)
+            found[d.address] = Found(d, name, r.rssi, connected = false).also { it.uart = uart }
         } else {
+            if (uart) f.uart = true
             if (name != null) f.name = name           // 이름은 나중 패킷(스캔 응답)에 올 때가 많음
             f.rssi = r.rssi
         }
@@ -327,11 +365,12 @@ class BleManager(
         if (scanning && shown.isNotEmpty()) dialog?.setTitle("장치 선택 (찾는 중…)")
     }
 
-    /** 이름이 YMB 로 시작하는 장치만 보여줌 (이미 연결됨 → 저장된 장치 → 신호 센 순) */
+    /** 기본: 이름이 YMB 로 시작하는 장치 + 이름을 아직 모르는 시리얼 BLE 모듈만 보여줌 ('모두 보기'면 전부)
+     *  순서: 이미 연결됨 → 저장된 장치 → YMB → 신호 센 순 */
     private fun refreshList() {
         val list = listAdapter ?: return
         val saved = savedAddress
-        shown = found.values.filter { isOurDevice(it.name) }.sortedWith(
+        shown = found.values.filter { showAll || isOurDevice(it.name) || (it.name == null && it.uart) }.sortedWith(
             compareByDescending<Found> { it.connected }
                 .thenByDescending { it.device.address == saved }
                 .thenByDescending { isOurDevice(it.name) }
@@ -340,7 +379,7 @@ class BleManager(
         )
         list.clear()
         list.addAll(shown.map { f ->
-            val title = f.name ?: "(이름 없음)"
+            val title = f.name ?: if (f.uart) "(이름 없음 · 시리얼 BLE 모듈)" else "(이름 없음)"
             val tag = when {
                 f.connected -> "   · 이미 연결됨"
                 f.device.address == saved -> "   · 저장된 장치"
