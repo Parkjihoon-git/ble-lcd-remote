@@ -48,6 +48,10 @@ class BleManager(
         )
         private const val CHUNK = 20
         private const val SCAN_MS = 20_000L
+        /** 우리 장치 이름 앞부분 — 검색 목록 맨 위에 ★로 표시 (대소문자 무시) */
+        val OUR_PREFIXES = listOf("YMB-")
+        fun isOurDevice(name: String?): Boolean =
+            name != null && OUR_PREFIXES.any { name.trim().startsWith(it, ignoreCase = true) }
         private const val SAVED_SCAN_MS = 10_000L
         private const val CONNECT_TIMEOUT_MS = 12_000L
         private const val MAX_RECONNECT = 6
@@ -323,19 +327,20 @@ class BleManager(
         if (scanning) dialog?.setTitle("장치 선택 (찾는 중…)")
     }
 
-    /** 이미 연결됨 → 저장된 장치 → 이름 있는 장치(신호 센 순) → 이름 없는 장치 순으로 보여줌 */
+    /** 이미 연결됨 → 저장된 장치 → YMB- 장치 → 이름 있는 장치(신호 센 순) → 이름 없는 장치 순으로 보여줌 */
     private fun refreshList() {
         val list = listAdapter ?: return
         val saved = savedAddress
         shown = found.values.sortedWith(
             compareByDescending<Found> { it.connected }
                 .thenByDescending { it.device.address == saved }
+                .thenByDescending { isOurDevice(it.name) }
                 .thenByDescending { it.name != null }
                 .thenByDescending { it.rssi }
         )
         list.clear()
         list.addAll(shown.map { f ->
-            val title = f.name ?: "(이름 없음)"
+            val title = (if (isOurDevice(f.name)) "★ " else "") + (f.name ?: "(이름 없음)")
             val tag = when {
                 f.connected -> "   · 이미 연결됨"
                 f.device.address == saved -> "   · 저장된 장치"

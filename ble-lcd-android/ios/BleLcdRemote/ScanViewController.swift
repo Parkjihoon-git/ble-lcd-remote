@@ -55,13 +55,22 @@ final class ScanViewController: UITableViewController, UIAdaptivePresentationCon
         }
     }
 
-    /// 이미 연결됨 → 저장된 장치 → 이름 있는 장치(신호 센 순) → 이름 없는 장치
+    /// 우리 장치 이름 앞부분 — 목록 맨 위에 ★로 표시 (대소문자 무시)
+    static let ourPrefixes = ["YMB-"]
+    static func isOurDevice(_ name: String?) -> Bool {
+        guard let n = name?.trimmingCharacters(in: .whitespaces).uppercased() else { return false }
+        return ourPrefixes.contains { n.hasPrefix($0.uppercased()) }
+    }
+
+    /// 이미 연결됨 → 저장된 장치 → YMB- 장치 → 이름 있는 장치(신호 센 순) → 이름 없는 장치
     private func sortItems() {
         let saved = savedId
         items.sort { a, b in
             if a.connected != b.connected { return a.connected }
             let aSaved = a.peripheral.identifier == saved, bSaved = b.peripheral.identifier == saved
             if aSaved != bSaved { return aSaved }
+            let aOur = Self.isOurDevice(a.name), bOur = Self.isOurDevice(b.name)
+            if aOur != bOur { return aOur }
             if (a.name != nil) != (b.name != nil) { return a.name != nil }
             return a.rssi > b.rssi
         }
@@ -96,7 +105,7 @@ final class ScanViewController: UITableViewController, UIAdaptivePresentationCon
         let cell = tableView.dequeueReusableCell(withIdentifier: "cell")
             ?? UITableViewCell(style: .subtitle, reuseIdentifier: "cell")
         let item = items[indexPath.row]
-        cell.textLabel?.text = item.name ?? "(이름 없음)"
+        cell.textLabel?.text = (Self.isOurDevice(item.name) ? "★ " : "") + (item.name ?? "(이름 없음)")
         cell.textLabel?.textColor = item.name == nil ? .secondaryLabel : .label
         var detail: [String] = []
         if item.connected { detail.append("이미 연결됨") }
