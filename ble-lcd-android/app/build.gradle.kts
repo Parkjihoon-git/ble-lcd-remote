@@ -13,7 +13,7 @@ android {
 
     defaultConfig {
         applicationId = "com.blelcd.remote"
-        minSdk = 21          // Android 5.0 이상 (갤럭시 노트5 등 구형 기기 포함)
+        minSdk = 21          // Android 5.0 이상 (Android 7, 갤럭시 노트5 등 구형 기기 포함)
         targetSdk = 36       // Google Play 요구사항 (2026-08-31부터 API 36)
         // 빌드할 때마다 자동으로 올라감 (Play에 올릴 때마다 versionCode가 커야 함)
         versionCode = (System.getenv("VERSION_CODE") ?: "1").toInt()
@@ -27,6 +27,9 @@ android {
                 storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
                 keyAlias = System.getenv("ANDROID_KEY_ALIAS")
                 keyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+                // 구형 안드로이드(7 이하)까지 설치되도록 옛 방식(v1)과 새 방식(v2) 서명을 모두 넣음
+                enableV1Signing = true
+                enableV2Signing = true
             }
         }
     }

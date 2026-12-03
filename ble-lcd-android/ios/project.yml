@@ -18,7 +18,7 @@ targets:
     info:
       path: BleLcdRemote/Info.plist
       properties:
-        CFBundleDisplayName: YmLCD
+        CFBundleDisplayName: YmPAD1
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSBluetoothAlwaysUsageDescription: LCD 장치와 블루투스로 연결해서 화면을 받고 키를 보내기 위해 사용합니다.

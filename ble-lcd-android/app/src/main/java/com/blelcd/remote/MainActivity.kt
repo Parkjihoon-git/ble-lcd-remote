@@ -155,7 +155,7 @@ class MainActivity : AppCompatActivity() {
                 .setTitle("다른 앱 위에 표시 허용")
                 .setMessage("Android 10 이상에서는 휴대폰이 켜질 때 앱을 바로 열려면 " +
                     "'다른 앱 위에 표시' 권한이 필요해요.\n\n" +
-                    "다음 화면에서 'YmLCD'을 찾아 허용해 주세요.\n\n" +
+                    "다음 화면에서 'YmPAD1'을 찾아 허용해 주세요.\n\n" +
                     "허용하지 않으면 켜질 때 '탭해서 열기' 알림만 떠요.")
                 .setPositiveButton("허용하러 가기") { _, _ -> openOverlaySettings() }
                 .setNegativeButton("알림으로 열기") { _, _ -> askNotificationPermission() }

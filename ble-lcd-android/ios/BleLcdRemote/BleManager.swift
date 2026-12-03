@@ -121,7 +121,7 @@ final class BleManager: NSObject {
             emitState("error", "블루투스를 켜주세요 (제어 센터 또는 설정)")
         case .unauthorized:
             wantScan = false
-            emitState("error", "설정 → YmLCD → 블루투스를 허용해 주세요")
+            emitState("error", "설정 → YmPAD1 → 블루투스를 허용해 주세요")
         case .unsupported:
             wantScan = false
             emitState("error", "이 기기는 블루투스 LE를 지원하지 않아요")
