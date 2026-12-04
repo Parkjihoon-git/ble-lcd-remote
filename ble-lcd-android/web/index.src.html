@@ -99,6 +99,21 @@ body:not(.is-native) .native-only{display:none}
 /* 설정 시트 */
 .scrim{position:fixed;top:0;right:0;bottom:0;left:0;background:var(--scrim);opacity:0;pointer-events:none;transition:opacity .2s;z-index:20}
 .scrim.open{opacity:1;pointer-events:auto}
+.mon{display:none;margin-top:14px;background:#0b0d11;border:1px solid #2a2f38;border-radius:16px;padding:10px;color:#d1d5db}
+.mon.open{display:block}
+.mon-bar{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:8px}
+.mon-bar b{font-size:13px;color:#e5e7eb;margin-right:auto}
+.mon-bar label{font-size:12px;color:#9aa3ae;display:flex;align-items:center;gap:4px}
+.mon-log{height:260px;overflow:auto;font:11.5px/1.45 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;word-break:normal;overflow-wrap:break-word;
+  background:#06070a;border-radius:10px;padding:8px;-webkit-user-select:text;user-select:text}
+.mon-log .t{color:#6b7280}
+.mon-log .tx{color:#93c5fd}
+.mon-log .rx{color:#86efac}
+.mon-log .fr{color:#e5e7eb}
+.mon-log .bad{color:#fca5a5}
+.mon-send{display:flex;gap:6px;margin-top:8px}
+.mon-send input{flex:1;min-width:0;height:34px;border:1px solid #2a2f38;border-radius:8px;background:#06070a;color:#e5e7eb;
+  font:13px ui-monospace,Menlo,Consolas,monospace;padding:0 8px}
 .sheet{position:fixed;left:0;right:0;bottom:0;max-width:480px;margin:0 auto;max-height:85vh;overflow:auto;
   background:var(--sheet);border-radius:20px 20px 0 0;padding:8px 20px calc(env(safe-area-inset-bottom) + 20px);
   transform:translateY(100%);transition:transform .25s ease;z-index:21;-webkit-user-select:text;user-select:text}
@@ -154,11 +169,29 @@ body:not(.is-native) .native-only{display:none}
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 4v5h-5"/></svg>자동
         </button>
         <button class="pill" id="btnReq">화면 요청</button>
+        <button class="pill" id="btnMon" aria-pressed="false">패킷</button>
       </div>
     </div>
   </section>
 
   <section class="keypad" id="keypad"></section>
+
+  <!-- 디버깅용 패킷 모니터: 보내고 받은 바이트(HEX)와 패킷 해석 -->
+  <section class="mon" id="mon">
+    <div class="mon-bar">
+      <b>패킷 모니터</b>
+      <label><input type="checkbox" id="monRaw" checked>받은 원본</label>
+      <button class="pill" id="monPause">일시정지</button>
+      <button class="pill" id="monCopy">복사</button>
+      <button class="pill" id="monClear">지우기</button>
+    </div>
+    <div class="mon-log" id="monLog"></div>
+    <div class="mon-send">
+      <input id="monHex" placeholder="보낼 HEX (예: 13 02 01 30 xx 03)" autocomplete="off" autocapitalize="characters" spellcheck="false">
+      <label style="font-size:12px;color:#9aa3ae;display:flex;align-items:center;gap:4px;white-space:nowrap"><input type="checkbox" id="monWrap">패킷으로</label>
+      <button class="pill" id="monSend">보내기</button>
+    </div>
+  </section>
   <p class="hint" id="hint">연결 버튼을 눌러 장치를 선택하세요.</p>
 </div>
 
@@ -444,9 +477,79 @@ function execPayload(a, start, end){
   return { ok:true, cleared };
 }
 
+// ================= 패킷 모니터 (디버깅) =================
+const CMD_NAME = {0x20:'좌표',0x21:'좌표16',0x22:'글꼴',0x23:'색',0x24:'글자',0x25:'지우기',0x26:'선',0x27:'사각형',0x30:'화면요청',0x31:'키'};
+// 패킷 안의 명령들을 사람이 읽기 쉽게 풀어씀
+function describePayload(a){
+  const out = [];
+  for(let i = 0; i < a.length;){
+    const c = a[i++];
+    switch(c){
+      case 0x20: out.push(`좌표(${a[i]},${a[i+1]})`); i += 2; break;
+      case 0x21: out.push(`좌표(${(a[i]<<8)|a[i+1]},${(a[i+2]<<8)|a[i+3]})`); i += 4; break;
+      case 0x22: out.push(`글꼴 ${a[i++]}`); break;
+      case 0x23: { const v = a[i++]; out.push(`색 ${v === 0 ? '빨강' : v === 1 ? '흰색' : v}`); break; }
+      case 0x24: { let e = i; while(e < a.length && a[e] !== 0) e++;
+        let t = ''; try{ t = strDec.decode(new Uint8Array(a.slice(i, e))); }catch(err){}
+        out.push(`글자 "${t}"`); i = e + 1; break; }
+      case 0x25: out.push('지우기'); break;
+      case 0x26: out.push(`선(${a[i]},${a[i+1]})-(${a[i+2]},${a[i+3]})`); i += 4; break;
+      case 0x27: out.push(`사각형(${a[i]},${a[i+1]})-(${a[i+2]},${a[i+3]})`); i += 4; break;
+      case 0x30: out.push('화면요청'); break;
+      case 0x31: out.push(`키 0x${h2(a[i] ?? 0)}`); i += 1; break;
+      default: out.push(`?? 0x${h2(c)}`); return out.join(' · ');
+    }
+  }
+  return out.join(' · ');
+}
+// 완성된 패킷(13 02 cnt ... crc 03) 해석 한 줄
+function describeFrame(f){
+  if(f.length < 5 || f[0] !== 0x13 || f[1] !== 0x02) return null;
+  const cnt = f[2];
+  if(f.length !== cnt + 5 || f[f.length-1] !== 0x03) return { ok:false, text:'형식 오류 (길이/끝 03)' };
+  const crc = crcOf(f, 2, cnt), ok = crc === f[3 + cnt];
+  return { ok, text: (ok ? 'CRC OK' : `CRC 오류 (받음 ${h2(f[3+cnt])}, 계산 ${h2(crc)})`) + ' │ ' + describePayload(f.slice(3, 3 + cnt)) };
+}
+const mon = { lines: [], max: 600, paused: false, open: false, pending: [], timer: 0 };
+const hexOf = b => Array.from(b, h2).join(' ');
+function monTime(){ const d = new Date(); return d.toTimeString().slice(0,8) + '.' + String(d.getMilliseconds()).padStart(3,'0'); }
+function monAdd(cls, text){
+  if(mon.paused) return;
+  const line = { cls, text: `${monTime()} ${text}` };
+  mon.lines.push(line); if(mon.lines.length > mon.max) mon.lines.shift();
+  if(mon.open){ mon.pending.push(line); if(!mon.timer) mon.timer = setTimeout(monFlush, 80); }
+}
+function monLineEl(l){
+  const d = document.createElement('div'); d.className = l.cls;
+  const sp = l.text.indexOf(' ');
+  d.innerHTML = `<span class="t">${l.text.slice(0, sp)}</span>`;
+  d.appendChild(document.createTextNode(l.text.slice(sp)));
+  return d;
+}
+function monFlush(){
+  mon.timer = 0;
+  const box = $('#monLog'), atEnd = box.scrollTop + box.clientHeight >= box.scrollHeight - 30;
+  const frag = document.createDocumentFragment();
+  mon.pending.forEach(l => frag.appendChild(monLineEl(l))); mon.pending = [];
+  box.appendChild(frag);
+  while(box.childNodes.length > mon.max) box.removeChild(box.firstChild);
+  if(atEnd) box.scrollTop = box.scrollHeight;
+}
+function monRender(){
+  const box = $('#monLog'); box.textContent = '';
+  const frag = document.createDocumentFragment();
+  mon.lines.forEach(l => frag.appendChild(monLineEl(l)));
+  box.appendChild(frag); box.scrollTop = box.scrollHeight; mon.pending = [];
+}
+function monTx(bytes){
+  const f = describeFrame(bytes);
+  monAdd(f && !f.ok ? 'tx bad' : 'tx', `→ 보냄 [${bytes.length}] ${hexOf(bytes)}${f ? '\n    ' + f.text : ''}`);
+}
+
 let rxQ = [], lastRx = 0;
 const stats = { pkt:0, err:0 };
 function feed(bytes){
+  if($('#monRaw').checked) monAdd('rx', `← 받음 [${bytes.length}] ${hexOf(bytes)}`);
   const now = Date.now();
   if(rxQ.length && now - lastRx > 1500) rxQ = [];
   lastRx = now;
@@ -459,9 +562,10 @@ function feed(bytes){
     if(rxQ.length < 3) break;
     const cnt = rxQ[2], total = 3 + cnt + 2;
     if(rxQ.length < total) break;
-    if(rxQ[total-1] !== 0x03){ stats.err++; rxQ.splice(0, 2); continue; }
+    if(rxQ[total-1] !== 0x03){ stats.err++; monAdd('bad', `✕ 패킷 끝(03)이 안 맞아 버림: ${hexOf(rxQ.slice(0, total))}`); rxQ.splice(0, 2); continue; }
     const frame = rxQ.splice(0, total);
     if(crcOf(frame, 2, cnt) !== frame[3 + cnt]) stats.err++;
+    { const f = describeFrame(frame); monAdd(f.ok ? 'fr' : 'bad', `◆ 패킷 ${hexOf(frame)}\n    ${f.text}`); }
     const payload = frame.slice(3, 3 + cnt);
     const before = { ...st };
     const r = execPayload(payload, 0, payload.length);
@@ -586,6 +690,7 @@ const onValue = e => { const v = e.target.value; feed(new Uint8Array(v.buffer, v
 let writing = Promise.resolve();
 const toHexStr = bytes => Array.from(bytes, h2).join('');
 function send(bytes){
+  monTx(bytes);
   if(NATIVE){
     if(!nativeConnected){ toast('먼저 장치를 연결하세요', true); return Promise.resolve(false); }
     const ok = NATIVE.write(toHexStr(bytes));   // 앱이 20바이트씩 나눠서 순서대로 보냄
@@ -787,6 +892,38 @@ if(NATIVE){
   updateSavedUI();
   if(S.autoConnect !== false && savedDevice()) setTimeout(connect, 300);
 }
+// 패킷 모니터 버튼
+$('#btnMon').onclick = () => {
+  mon.open = !mon.open;
+  $('#mon').classList.toggle('open', mon.open);
+  $('#btnMon').classList.toggle('on', mon.open); $('#btnMon').setAttribute('aria-pressed', mon.open);
+  if(mon.open){ monRender(); setTimeout(() => $('#mon').scrollIntoView({ behavior:'smooth', block:'nearest' }), 50); }
+};
+$('#monPause').onclick = () => {
+  mon.paused = !mon.paused;
+  $('#monPause').textContent = mon.paused ? '다시 시작' : '일시정지';
+  $('#monPause').classList.toggle('on', mon.paused);
+};
+$('#monClear').onclick = () => { mon.lines = []; mon.pending = []; $('#monLog').textContent = ''; };
+$('#monCopy').onclick = () => {
+  const text = mon.lines.map(l => l.text).join('\n');
+  const done = () => toast('패킷 기록을 복사했어요');
+  if(navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, () => fallbackCopy(text, done));
+  else fallbackCopy(text, done);
+};
+function fallbackCopy(text, done){
+  const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select();
+  try{ document.execCommand('copy'); done(); }catch(e){ toast('복사하지 못했어요', true); }
+  ta.remove();
+}
+$('#monSend').onclick = () => {
+  const v = $('#monHex').value.replace(/0x/gi, '').replace(/[^0-9a-f]/gi, '');
+  if(!v || v.length % 2){ toast('HEX를 두 자리씩 입력하세요 (예: 13 02 01 30)', true); return; }
+  let bytes = []; for(let i = 0; i < v.length; i += 2) bytes.push(parseInt(v.substr(i, 2), 16));
+  if($('#monWrap').checked) bytes = Array.from(buildPacket(bytes));   // 명령+데이터만 입력하면 13 02 cnt … crc 03 을 붙여줌
+  send(new Uint8Array(bytes));
+};
+$('#monWrap').onchange = () => { $('#monHex').placeholder = $('#monWrap').checked ? '명령+데이터 HEX (예: 30 = 화면요청)' : '보낼 HEX (예: 13 02 01 30 xx 03)'; };
 window.__appReady = true;
 </script>
 <script>
