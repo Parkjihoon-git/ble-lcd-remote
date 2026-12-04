@@ -17,7 +17,7 @@ android {
         targetSdk = 36       // Google Play 요구사항 (2026-08-31부터 API 36)
         // 빌드할 때마다 자동으로 올라감 (Play에 올릴 때마다 versionCode가 커야 함)
         versionCode = (System.getenv("VERSION_CODE") ?: "1").toInt()
-        versionName = "1.0." + (System.getenv("VERSION_CODE") ?: "0")
+        versionName = "1." + (System.getenv("VERSION_CODE") ?: "0")   // 예: 1.26 (뒤 숫자 = 빌드 번호)
     }
 
     signingConfigs {
