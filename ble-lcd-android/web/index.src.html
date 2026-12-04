@@ -119,18 +119,14 @@ body:not(.is-native) .native-only{display:none}
   transition:transform .2s;box-shadow:0 1px 3px rgba(0,0,0,.3)}
 .switch input:checked + span{background:var(--accent)}
 .switch input:checked + span::after{transform:translateX(18px)}
-.kgrid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
-.kgrid div{display:flex;flex-direction:column;align-items:center;gap:4px;font-size:12px;color:var(--muted)}
-.kgrid input{width:100%;height:34px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text);
   text-align:center;font:14px ui-monospace,Menlo,Consolas,monospace;text-transform:uppercase}
 .sheet .actions{display:flex;gap:10px;margin-top:20px}
 .sheet .actions .btn{flex:1}
 .notice{padding:12px 14px;border-radius:12px;border:1px solid var(--warn);color:var(--warn);font-size:13px;display:none}
 /* 구형 WebView(Android 7 초기, 그리드 미지원) 대비: 칸 배치를 flex로 */
 @supports not (display:grid){
-  .keypad,.kgrid{display:flex;flex-wrap:wrap;justify-content:space-between}
+  .keypad{display:flex;flex-wrap:wrap;justify-content:space-between}
   .keypad>*{width:calc(25% - 8px);margin-bottom:10px}
-  .kgrid>*{width:calc(25% - 6px);margin-bottom:8px}
 }
 </style>
 </head>
@@ -173,6 +169,18 @@ body:not(.is-native) .native-only{display:none}
   <div class="grab"></div>
   <h2>설정</h2>
 
+  <h3 class="native-only">장치</h3>
+  <div class="field native-only"><label>저장된 장치<small id="savedName">없음</small></label>
+    <span style="display:flex;gap:6px"><button class="btn sm" id="btnChoose">다른 장치 선택</button><button class="btn sm danger" id="btnForget">지우기</button></span></div>
+  <div class="field native-only"><label>앱 켜면 자동 연결<small>저장된 장치가 있을 때</small></label><label class="switch"><input type="checkbox" id="sAutoConn"><span></span></label></div>
+  <div class="field native-only autostart-row"><label>휴대폰 켜지면 앱 자동 실행<small id="autoStartHint">켜면 휴대폰을 켤 때 앱이 열리고 저장된 장치에 연결돼요</small>
+    <button class="btn sm" id="btnAutoStartPerm" style="display:none;margin-top:6px">권한 설정</button></label>
+    <label class="switch"><input type="checkbox" id="sAutoStart"><span></span></label></div>
+
+  <h3 class="web-only">장치</h3>
+  <div class="field web-only" style="display:block"><label>추가 서비스 UUID<small>목록에 없는 장치일 때만 (쉼표로 구분)</small></label>
+    <input type="text" class="wide" id="sSvcs" placeholder="예: 0000fff0-0000-1000-8000-00805f9b34fb" style="margin-top:8px"></div>
+
   <h3>화면</h3>
   <div class="field"><label>LCD 가로 × 세로 (px)</label>
     <span><input type="number" id="sW" min="16" max="1024" style="width:70px"> × <input type="number" id="sH" min="16" max="1024" style="width:70px"></span></div>
@@ -201,21 +209,6 @@ body:not(.is-native) .native-only{display:none}
   <div class="field"><label>끊기면 자동 재연결</label><label class="switch"><input type="checkbox" id="sReconnect"><span></span></label></div>
   <div class="field"><label>연결 중 화면 꺼짐 방지</label><label class="switch"><input type="checkbox" id="sWake"><span></span></label></div>
   <div class="field"><label>키 누를 때 진동</label><label class="switch"><input type="checkbox" id="sVibe"><span></span></label></div>
-
-  <h3>키 코드 (HEX)</h3>
-  <div class="kgrid" id="kgrid"></div>
-
-  <h3 class="native-only">장치</h3>
-  <div class="field native-only"><label>저장된 장치<small id="savedName">없음</small></label>
-    <span style="display:flex;gap:6px"><button class="btn sm" id="btnChoose">다른 장치 선택</button><button class="btn sm danger" id="btnForget">지우기</button></span></div>
-  <div class="field native-only"><label>앱 켜면 자동 연결<small>저장된 장치가 있을 때</small></label><label class="switch"><input type="checkbox" id="sAutoConn"><span></span></label></div>
-  <div class="field native-only autostart-row"><label>휴대폰 켜지면 앱 자동 실행<small id="autoStartHint">켜면 휴대폰을 켤 때 앱이 열리고 저장된 장치에 연결돼요</small>
-    <button class="btn sm" id="btnAutoStartPerm" style="display:none;margin-top:6px">권한 설정</button></label>
-    <label class="switch"><input type="checkbox" id="sAutoStart"><span></span></label></div>
-
-  <h3 class="web-only">장치</h3>
-  <div class="field web-only" style="display:block"><label>추가 서비스 UUID<small>목록에 없는 장치일 때만 (쉼표로 구분)</small></label>
-    <input type="text" class="wide" id="sSvcs" placeholder="예: 0000fff0-0000-1000-8000-00805f9b34fb" style="margin-top:8px"></div>
 
   <div class="actions">
     <button class="btn" id="btnReset">기본값</button>
@@ -525,11 +518,9 @@ async function connect(){
   const extra = S.svcs.split(',').map(parseUuid).filter(Boolean);
   try{
     setState('busy', '장치 선택 중…');
-    // 이름이 YMB 로 시작하는 장치만 목록에 보여줌 (YMB01, YMB-A 등. 대소문자 구분하므로 흔한 표기를 모두 넣음)
     device = await navigator.bluetooth.requestDevice({
-      // 이름을 광고하지 않는 시리얼 BLE 모듈(HM-10/JDY FFE0, Nordic UART)도 목록에 나오게 서비스 필터도 함께
-      filters: ['YMB', 'ymb', 'Ymb', 'YMb', 'yMB', 'yMb', 'ymB', 'YmB'].map(p => ({ namePrefix: p }))
-        .concat([{ services: ['0000ffe0-0000-1000-8000-00805f9b34fb'] }, { services: ['6e400001-b5a3-f393-e0a9-e50e24dcca9e'] }]),
+      // 이름이 YMB 또는 JDY 로 시작하는 장치만 (대소문자 구분하므로 흔한 표기를 모두 넣음)
+      filters: ['YMB', 'ymb', 'Ymb', 'JDY', 'jdy', 'Jdy'].map(p => ({ namePrefix: p })),
       optionalServices: [...new Set([...DEFAULT_SERVICES, ...extra])]
     });
     device.addEventListener('gattserverdisconnected', onDisconnected);
@@ -672,7 +663,6 @@ function openSheet(){
   $('#sReqMs').value = S.reqMs; $('#sReqOnConn').checked = S.reqOnConn; $('#sReconnect').checked = S.reconnect;
   $('#sWake').checked = S.wake; $('#sVibe').checked = S.vibe; $('#sSvcs').value = S.svcs;
   $('#sAutoConn').checked = S.autoConnect !== false; updateSavedUI(); updateAutoStartUI();
-  $('#kgrid').innerHTML = KP_KEYS.map((k, i) => `<div>${KP_LABEL(k)}<input data-k="${i}" maxlength="2" value="${h2(S.keys[i])}"></div>`).join('');
   $('#scrim').classList.add('open'); $('#sheet').classList.add('open');
 }
 function closeSheet(){
@@ -688,18 +678,12 @@ function closeSheet(){
   S.reqOnConn = $('#sReqOnConn').checked; S.reconnect = $('#sReconnect').checked;
   S.wake = $('#sWake').checked; S.vibe = $('#sVibe').checked; S.svcs = $('#sSvcs').value.trim();
   S.autoConnect = $('#sAutoConn').checked;
-  let bad = false;
-  document.querySelectorAll('#kgrid input').forEach(inp => {
-    const v = inp.value.trim().replace(/^0x/i,'');
-    if(/^[0-9a-f]{1,2}$/i.test(v)) S.keys[+inp.dataset.k] = parseInt(v,16); else bad = true;
-  });
   save();
   if(sizeChanged) initLcd(); else fitLcd();   // 표시 방식·글꼴이 바뀌어도 받은 화면을 다시 그림
   if(S.wake && connected()) keepAwake(); else if(!S.wake) releaseWake();
   if(NATIVE) NATIVE.setAutoReconnect(!!S.reconnect);
   updateAuto();
   $('#scrim').classList.remove('open'); $('#sheet').classList.remove('open');
-  if(bad) toast('HEX가 아닌 키 코드는 바꾸지 않았어요', true);
 }
 $('#btnSettings').onclick = openSheet;
 $('#btnClose').onclick = closeSheet;

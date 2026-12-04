@@ -16,13 +16,13 @@ final class ScanViewController: UITableViewController, UIAdaptivePresentationCon
         let connected: Bool
     }
     private var items: [Item] = []
-    /// 화면에 보여주는 장치: 이름이 YMB 로 시작하는 것만 (주변 장치가 너무 많아서)
+    /// 화면에 보여주는 장치: 이름이 YMB 또는 JDY 로 시작하는 것만 (주변 장치가 너무 많아서)
     private var shown: [Item] { items.filter { Self.isOurDevice($0.name) } }
     private var finished = false
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = "YMB 장치 찾는 중…"
+        title = "YMB·JDY 장치 찾는 중…"
         navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .cancel,
                                                            target: self,
                                                            action: #selector(cancelTapped))
@@ -37,7 +37,7 @@ final class ScanViewController: UITableViewController, UIAdaptivePresentationCon
         items.removeAll()
         finished = false
         if isViewLoaded {
-            title = "YMB 장치 찾는 중…"
+            title = "YMB·JDY 장치 찾는 중…"
             tableView.reloadData()
         }
     }
@@ -52,13 +52,13 @@ final class ScanViewController: UITableViewController, UIAdaptivePresentationCon
         }
         sortItems()
         if isViewLoaded {
-            title = shown.isEmpty ? (finished ? "YMB 장치를 찾지 못했어요" : "YMB 장치 찾는 중…") : (finished ? "장치 선택" : "장치 선택 (찾는 중…)")
+            title = shown.isEmpty ? (finished ? "YMB·JDY 장치를 찾지 못했어요" : "YMB·JDY 장치 찾는 중…") : (finished ? "장치 선택" : "장치 선택 (찾는 중…)")
             tableView.reloadData()
         }
     }
 
     /// 우리 장치 이름 앞부분 — 목록 맨 위에 ★로 표시 (대소문자 무시)
-    static let ourPrefixes = ["YMB"]
+    static let ourPrefixes = ["YMB", "JDY"]
     static func isOurDevice(_ name: String?) -> Bool {
         guard let n = name?.trimmingCharacters(in: .whitespaces).uppercased() else { return false }
         return ourPrefixes.contains { n.hasPrefix($0.uppercased()) }
@@ -80,7 +80,7 @@ final class ScanViewController: UITableViewController, UIAdaptivePresentationCon
 
     func scanFinished() {
         finished = true
-        if isViewLoaded { title = shown.isEmpty ? "YMB 장치를 찾지 못했어요" : "장치 선택" }
+        if isViewLoaded { title = shown.isEmpty ? "YMB·JDY 장치를 찾지 못했어요" : "장치 선택" }
     }
 
     @objc private func cancelTapped() {
