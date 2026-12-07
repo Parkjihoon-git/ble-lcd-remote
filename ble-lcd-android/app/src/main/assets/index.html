@@ -233,6 +233,11 @@ body:not(.is-native) .native-only{display:none}
       <option value="500">보통</option>
       <option value="700">굵게</option>
     </select></div>
+  <div class="field"><label>글자 폭<small>장치처럼: 실제 OLED처럼 칸을 꽉 채움</small></label>
+    <select id="sFWidth" style="width:170px;text-align:left">
+      <option value="device">장치처럼 (넓게)</option>
+      <option value="narrow">좁게 (글꼴 원래 비율)</option>
+    </select></div>
   <div class="field"><label>글자 크기 배율 (%)<small>글자가 겹치면 줄이고, 작으면 키우세요</small></label><input type="number" id="sFScale" min="50" max="200" step="5"></div>
   <div class="field"><label>도트 선명 기준<small>도트 방식에서 낮을수록 굵게 (1~254)</small></label><input type="number" id="sTh" min="1" max="254"></div>
 
@@ -280,8 +285,9 @@ const DEFAULTS = {
   th: 110,
   mode: "hd",
   family: "mono",
-  weight: "500",
+  weight: "700",
   fscale: 100,
+  fwidth: "device",
   reqMs: 1e3,
   reqOnConn: true,
   reconnect: true,
@@ -295,8 +301,14 @@ const DEFAULTS = {
 let S = JSON.parse(JSON.stringify(DEFAULTS));
 try {
   const saved = JSON.parse(localStorage.getItem("ble-lcd-mobile") || "null");
-  if (saved) Object.assign(S, saved);
-  else {
+  if (saved) {
+    if (saved.fwidth === void 0) {
+      saved.fwidth = "device";
+      saved.weight = "700";
+      saved.fscale = 100;
+    }
+    Object.assign(S, saved);
+  } else {
     const d = JSON.parse(localStorage.getItem("ble-lcd-cfg3") || "null");
     if (d) {
       if (d.w) S.w = +d.w;
@@ -404,7 +416,9 @@ function capRatio(fam, weight) {
 }
 function cellText(ctx, text, x, y, cell, fam) {
   const k = Math.max(50, Math.min(200, +S.fscale || 100)) / 100;
-  const size = cell.h * 0.8 / capRatio(fam, S.weight) * k;
+  const capH = cell.h <= 8 ? 0.875 : 0.82;
+  const size = cell.h * capH / capRatio(fam, S.weight) * k;
+  const fill = S.fwidth === "narrow" ? 0 : cell.h <= 8 ? 0.84 : 0.9;
   ctx.font = "".concat(S.weight, " ").concat(size, "px ").concat(fam);
   ctx.textBaseline = "alphabetic";
   ctx.textAlign = "center";
@@ -413,7 +427,7 @@ function cellText(ctx, text, x, y, cell, fam) {
     const span = cellSpan(ch) * cell.w;
     if (ch !== " ") {
       const adv = ctx.measureText(ch).width || 1;
-      const sx = Math.min(1, span * 0.96 / adv);
+      const sx = fill ? span * fill / adv * k : Math.min(1, span * 0.96 / adv);
       ctx.save();
       ctx.translate(cx + span / 2, y + cell.h * 0.875);
       ctx.scale(sx, 1);
@@ -1010,6 +1024,7 @@ function openSheet() {
   $("#sFamily").value = S.family;
   $("#sWeight").value = S.weight;
   $("#sFScale").value = S.fscale;
+  $("#sFWidth").value = S.fwidth || "device";
   $("#sReqMs").value = S.reqMs;
   $("#sReqOnConn").checked = S.reqOnConn;
   $("#sReconnect").checked = S.reconnect;
@@ -1033,6 +1048,7 @@ function closeSheet() {
   S.mode = $("#sMode").value;
   S.family = $("#sFamily").value;
   S.weight = $("#sWeight").value;
+  S.fwidth = $("#sFWidth").value;
   S.fscale = Math.max(50, Math.min(200, parseInt($("#sFScale").value, 10) || 100));
   S.reqMs = Math.max(100, parseInt($("#sReqMs").value, 10) || DEFAULTS.reqMs);
   S.reqOnConn = $("#sReqOnConn").checked;
