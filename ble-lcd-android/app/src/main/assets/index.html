@@ -63,7 +63,14 @@ body:not(.is-native) .native-only{display:none}
 
 /* LCD */
 .lcd-card{background:#0b0c0f;border-radius:20px;padding:14px;box-shadow:0 1px 0 rgba(255,255,255,.04) inset,0 6px 20px rgba(0,0,0,.18)}
-.lcd-wrap{display:flex;justify-content:center;align-items:center;overflow:hidden;border-radius:6px;background:#000}
+.lcd-wrap{display:flex;justify-content:center;align-items:center;overflow:hidden;border-radius:6px;background:#000;position:relative}
+/* 연결이 끊기면 마지막 화면을 흐리게 하고 상태를 크게 표시 → 지금 화면이 실시간이 아님을 바로 알 수 있게 */
+.lcd-wrap canvas{transition:opacity .25s, filter .25s}
+.lcd-wrap.stale canvas{opacity:.22;-webkit-filter:grayscale(1);filter:grayscale(1)}
+.lcd-stale{position:absolute;left:0;top:0;right:0;bottom:0;display:none;flex-direction:column;align-items:center;justify-content:center;
+  color:#fff;font-weight:700;font-size:18px;text-shadow:0 1px 3px #000;pointer-events:none;text-align:center;padding:0 12px}
+.lcd-stale small{font-size:12px;font-weight:500;color:#cbd5e1;margin-top:4px}
+.lcd-wrap.stale .lcd-stale{display:flex}
 #lcd{display:block;flex:0 0 auto;image-rendering:pixelated;image-rendering:crisp-edges}
 .lcd-foot{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:12px;color:#8b93a0;font-size:12px}
 .lcd-foot .info{display:flex;gap:12px;font-family:ui-monospace,Menlo,Consolas,monospace}
@@ -161,7 +168,8 @@ body:not(.is-native) .native-only{display:none}
   <div class="notice" id="notice"></div>
 
   <section class="lcd-card">
-    <div class="lcd-wrap" id="lcdWrap"><canvas id="lcd" width="128" height="64"></canvas></div>
+    <div class="lcd-wrap stale" id="lcdWrap"><canvas id="lcd" width="128" height="64"></canvas>
+      <div class="lcd-stale"><span id="staleTitle">연결 안 됨</span><small id="staleSub">연결하면 장치 화면이 나와요</small></div></div>
     <div class="lcd-foot">
       <div class="info"><span id="fPkt">0 패킷</span><span id="fErr" class="err"></span></div>
       <div style="display:flex;gap:8px">
@@ -711,6 +719,7 @@ function monTx(bytes) {
   monAdd(f && !f.ok ? "tx bad" : "tx", "→ 보냄 [".concat(bytes.length, "] ").concat(hexOf(bytes)).concat(f ? "\n    " + f.text : ""));
 }
 let rxQ = [], lastRx = 0;
+var hadScreen = false;
 const stats = { pkt: 0, err: 0 };
 function feed(bytes) {
   if ($("#monRaw").checked) monAdd("rx", "← 받음 [".concat(bytes.length, "] ").concat(hexOf(bytes)));
@@ -744,6 +753,7 @@ function feed(bytes) {
       const f = describeFrame(frame);
       monAdd(f.ok ? "fr" : "bad", "◆ 패킷 ".concat(hexOf(frame), "\n    ").concat(f.text));
     }
+    hadScreen = true;
     const payload = frame.slice(3, 3 + cnt);
     const before = __spreadValues({}, st);
     const r = execPayload(payload, 0, payload.length);
@@ -799,6 +809,13 @@ function setState(state, text) {
     b.className = "btn primary";
   }
   $("#hint").style.display = state === "on" ? "none" : "";
+  const wrap = $("#lcdWrap"), stale = state !== "on";
+  wrap.classList.toggle("stale", stale);
+  if (stale) {
+    $("#staleTitle").textContent = state === "busy" ? text : "연결 끊김";
+    $("#staleSub").textContent = state === "busy" ? "마지막 화면이에요 (지금 화면 아님)" : hadScreen ? "마지막으로 받은 화면이에요 · 키를 눌러도 전달되지 않아요" : "연결하면 장치 화면이 나와요";
+    if (state !== "busy" && !hadScreen) $("#staleTitle").textContent = "연결 안 됨";
+  }
 }
 function parseUuid(s) {
   s = s.trim();
