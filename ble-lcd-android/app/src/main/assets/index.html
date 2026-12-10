@@ -549,7 +549,19 @@ function buildPacket(payload) {
   f.push(3);
   return new Uint8Array(f);
 }
-const strDec = new TextDecoder("euc-kr");
+const strDecKr = new TextDecoder("euc-kr"), strDecL1 = new TextDecoder("windows-1252");
+const strDec = { decode(b) {
+  let out = "";
+  for (let i = 0; i < b.length; i++) {
+    const c = b[i];
+    if (c < 128) out += String.fromCharCode(c);
+    else if (c >= 161 && c <= 254 && i + 1 < b.length && b[i + 1] >= 161 && b[i + 1] <= 254) {
+      out += strDecKr.decode(b.subarray(i, i + 2));
+      i++;
+    } else out += strDecL1.decode(b.subarray(i, i + 1));
+  }
+  return out;
+} };
 function execPayload(a, start, end) {
   let i = start, cleared = false;
   while (i < end) {

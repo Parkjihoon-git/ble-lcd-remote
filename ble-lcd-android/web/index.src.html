@@ -471,7 +471,19 @@ function buildPacket(payload){
   return new Uint8Array(f);
 }
 
-const strDec = new TextDecoder('euc-kr');
+// 글자 해석: 두 바이트가 모두 A1~FE이면 한글(EUC-KR 완성형), 그 밖의 0x80 이상 바이트는
+// 장치 OLED 글꼴과 같은 Latin-1로 읽음 (예: 0xB1 → ±, 0xB0 → °, 0xB5 → µ)
+const strDecKr = new TextDecoder('euc-kr'), strDecL1 = new TextDecoder('windows-1252');
+const strDec = { decode(b){
+  let out = '';
+  for(let i = 0; i < b.length; i++){
+    const c = b[i];
+    if(c < 0x80) out += String.fromCharCode(c);
+    else if(c >= 0xA1 && c <= 0xFE && i + 1 < b.length && b[i+1] >= 0xA1 && b[i+1] <= 0xFE){ out += strDecKr.decode(b.subarray(i, i + 2)); i++; }
+    else out += strDecL1.decode(b.subarray(i, i + 1));
+  }
+  return out;
+} };
 // 반환: { ok, cleared }
 function execPayload(a, start, end){
   let i = start, cleared = false;
