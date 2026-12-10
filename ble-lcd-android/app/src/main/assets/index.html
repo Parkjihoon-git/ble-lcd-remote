@@ -173,9 +173,6 @@ body:not(.is-native) .native-only{display:none}
     <div class="lcd-foot">
       <div class="info"><span id="fPkt">0 패킷</span><span id="fErr" class="err"></span></div>
       <div style="display:flex;gap:8px">
-        <button class="pill" id="btnAuto" aria-pressed="false">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 4v5h-5"/></svg>자동
-        </button>
         <button class="pill" id="btnReq">화면 요청</button>
         <button class="pill" id="btnMon" aria-pressed="false">패킷</button>
       </div>
@@ -250,8 +247,6 @@ body:not(.is-native) .native-only{display:none}
   <div class="field"><label>도트 선명 기준<small>도트 방식에서 낮을수록 굵게 (1~254)</small></label><input type="number" id="sTh" min="1" max="254"></div>
 
   <h3>동작</h3>
-  <div class="field"><label>자동 화면 요청 간격 (ms)</label><input type="number" id="sReqMs" min="100" step="100"></div>
-  <div class="field"><label>연결되면 화면 바로 요청</label><label class="switch"><input type="checkbox" id="sReqOnConn"><span></span></label></div>
   <div class="field"><label>끊기면 자동 재연결</label><label class="switch"><input type="checkbox" id="sReconnect"><span></span></label></div>
   <div class="field"><label>연결 중 화면 꺼짐 방지</label><label class="switch"><input type="checkbox" id="sWake"><span></span></label></div>
   <div class="field"><label>키 누를 때 진동</label><label class="switch"><input type="checkbox" id="sVibe"><span></span></label></div>
@@ -297,7 +292,7 @@ const DEFAULTS = {
   fscale: 100,
   fwidth: "device",
   reqMs: 1e3,
-  reqOnConn: true,
+  reqOnConn: false,
   reconnect: true,
   autoConnect: true,
   wake: true,
@@ -316,6 +311,8 @@ try {
       saved.fscale = 100;
     }
     Object.assign(S, saved);
+    S.auto = false;
+    S.reqOnConn = false;
   } else {
     const d = JSON.parse(localStorage.getItem("ble-lcd-cfg3") || "null");
     if (d) {
@@ -887,7 +884,6 @@ async function openGatt() {
   else if (!writeChar) toast("키를 보낼 수 있는 항목이 없어요", true);
   else toast("연결됐어요");
   keepAwake();
-  if (S.reqOnConn && writeChar) requestScreen();
   updateAuto();
 }
 function onDisconnected() {
@@ -959,19 +955,10 @@ function send(bytes) {
   return writing;
 }
 const requestScreen = () => send(buildPacket([48]));
-let autoTimer = null, autoBusy = false;
+let autoTimer = null;
 function updateAuto() {
   clearInterval(autoTimer);
   autoTimer = null;
-  $("#btnAuto").classList.toggle("on", S.auto);
-  $("#btnAuto").setAttribute("aria-pressed", S.auto);
-  if (!S.auto || !connected()) return;
-  autoTimer = setInterval(async () => {
-    if (autoBusy || !connected()) return;
-    autoBusy = true;
-    await requestScreen();
-    autoBusy = false;
-  }, Math.max(100, +S.reqMs || 1e3));
 }
 async function keepAwake() {
   if (NATIVE) {
@@ -1042,8 +1029,6 @@ function openSheet() {
   $("#sWeight").value = S.weight;
   $("#sFScale").value = S.fscale;
   $("#sFWidth").value = S.fwidth || "device";
-  $("#sReqMs").value = S.reqMs;
-  $("#sReqOnConn").checked = S.reqOnConn;
   $("#sReconnect").checked = S.reconnect;
   $("#sWake").checked = S.wake;
   $("#sVibe").checked = S.vibe;
@@ -1067,8 +1052,6 @@ function closeSheet() {
   S.weight = $("#sWeight").value;
   S.fwidth = $("#sFWidth").value;
   S.fscale = Math.max(50, Math.min(200, parseInt($("#sFScale").value, 10) || 100));
-  S.reqMs = Math.max(100, parseInt($("#sReqMs").value, 10) || DEFAULTS.reqMs);
-  S.reqOnConn = $("#sReqOnConn").checked;
   S.reconnect = $("#sReconnect").checked;
   S.wake = $("#sWake").checked;
   S.vibe = $("#sVibe").checked;
@@ -1096,12 +1079,6 @@ $("#btnReset").onclick = () => {
 };
 $("#btnConn").onclick = () => connected() ? disconnect() : connect();
 $("#btnReq").onclick = requestScreen;
-$("#btnAuto").onclick = () => {
-  S.auto = !S.auto;
-  save();
-  updateAuto();
-  toast(S.auto ? "".concat(S.reqMs, "ms마다 화면을 요청해요") : "자동 요청을 껐어요");
-};
 window.addEventListener("resize", fitLcd);
 const savedDevice = () => NATIVE && NATIVE.getSavedDevice ? NATIVE.getSavedDevice() || "" : "";
 function updateSavedUI(name) {
@@ -1188,7 +1165,6 @@ if (NATIVE) {
     else if (!hasWrite) toast("키를 보낼 수 있는 항목이 없어요", true);
     else toast("연결됐어요");
     keepAwake();
-    if (S.reqOnConn && hasWrite) requestScreen();
     updateAuto();
   };
   window.bleOnData = (hex) => {
