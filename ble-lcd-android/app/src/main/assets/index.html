@@ -1226,12 +1226,27 @@ function fileArmTimeout() {
     }
   }, 1e4);
 }
+function readFileBytes(file) {
+  if (file.arrayBuffer) return file.arrayBuffer().then((b) => new Uint8Array(b));
+  return new Promise((res, rej) => {
+    const r = new FileReader();
+    r.onload = () => res(new Uint8Array(r.result));
+    r.onerror = () => rej(r.error);
+    r.readAsArrayBuffer(file);
+  });
+}
 async function sendFile(file) {
   if (fx.active) {
     toast("이미 보내는 중이에요", true);
     return;
   }
-  const buf = new Uint8Array(await file.arrayBuffer());
+  let buf;
+  try {
+    buf = await readFileBytes(file);
+  } catch (e) {
+    toast("파일을 읽지 못했어요", true);
+    return;
+  }
   if (!buf.length) {
     toast("빈 파일이에요", true);
     return;

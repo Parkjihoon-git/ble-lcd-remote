@@ -20,6 +20,8 @@ import android.os.VibratorManager
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.webkit.JavascriptInterface
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -60,6 +62,18 @@ class MainActivity : AppCompatActivity() {
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
             if (result.values.all { it }) ensureReadyThenScan()
             else ble.emitState("error", "", "블루투스(근처 기기) 권한을 허용해야 장치를 찾을 수 있어요")
+        }
+
+    /** 화면의 <input type="file"> (파일 전송)을 눌렀을 때 휴대폰의 파일 선택 화면을 열고, 고른 파일을 WebView에 넘겨줌 */
+    private var fileCallback: ValueCallback<Array<Uri>>? = null
+    private val fileChooserLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+            val uris: Array<Uri>? = if (r.resultCode == RESULT_OK) {
+                r.data?.data?.let { arrayOf(it) }
+                    ?: r.data?.clipData?.let { c -> Array(c.itemCount) { c.getItemAt(it).uri } }
+            } else null
+            fileCallback?.onReceiveValue(uris)       // 취소하면 null → 다음에 다시 누를 수 있음
+            fileCallback = null
         }
 
     private val enableBtLauncher =
@@ -115,6 +129,27 @@ class MainActivity : AppCompatActivity() {
         val assetLoader = WebViewAssetLoader.Builder()
             .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
             .build()
+        webView.webChromeClient = object : WebChromeClient() {
+            override fun onShowFileChooser(
+                view: WebView?, callback: ValueCallback<Array<Uri>>?, params: FileChooserParams?
+            ): Boolean {
+                fileCallback?.onReceiveValue(null)       // 이전 요청이 남아 있으면 정리
+                fileCallback = callback
+                val pick = Intent(Intent.ACTION_GET_CONTENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "*/*"                          // 모든 파일 (펌웨어 .bin 등)
+                }
+                return try {
+                    fileChooserLauncher.launch(Intent.createChooser(pick, "보낼 파일 선택"))
+                    true
+                } catch (e: Exception) {
+                    fileCallback = null
+                    callback?.onReceiveValue(null)
+                    ble.emitState("error", "", "파일 선택 화면을 열 수 없어요")
+                    false
+                }
+            }
+        }
         webView.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(
                 view: WebView,

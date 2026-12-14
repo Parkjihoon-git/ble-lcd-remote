@@ -911,9 +911,15 @@ function fileArmTimeout(){
   clearTimeout(fx.timer);
   fx.timer = setTimeout(() => { if(fx.active){ fx.active = false; fileStatus('장치 응답이 없어요 (10초). 다시 보내 보세요.', true); toast('파일 전송: 장치 응답 없음', true); } }, 10000);
 }
+// 파일 읽기 (구형 WebView는 file.arrayBuffer()가 없어서 FileReader로)
+function readFileBytes(file){
+  if(file.arrayBuffer) return file.arrayBuffer().then(b => new Uint8Array(b));
+  return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(new Uint8Array(r.result)); r.onerror = () => rej(r.error); r.readAsArrayBuffer(file); });
+}
 async function sendFile(file){
   if(fx.active){ toast('이미 보내는 중이에요', true); return; }
-  const buf = new Uint8Array(await file.arrayBuffer());
+  let buf;
+  try{ buf = await readFileBytes(file); }catch(e){ toast('파일을 읽지 못했어요', true); return; }
   if(!buf.length){ toast('빈 파일이에요', true); return; }
   if(buf.length > 0xfffe * FILE_SEG){ toast('파일이 너무 커요', true); return; }
   fx.data = buf; fx.segs = Math.ceil(buf.length / FILE_SEG); fx.active = true; fx.resent = 0;
