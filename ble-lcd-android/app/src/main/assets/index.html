@@ -72,7 +72,8 @@ body:not(.is-native) .native-only{display:none}
 .lcd-stale small{font-size:12px;font-weight:500;color:#cbd5e1;margin-top:4px}
 .lcd-wrap.stale .lcd-stale{display:flex}
 #lcd{display:block;flex:0 0 auto;image-rendering:pixelated;image-rendering:crisp-edges}
-.lcd-foot{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:12px;color:#8b93a0;font-size:12px}
+.lcd-foot{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-top:12px;color:#8b93a0;font-size:12px}
+@media (max-width:380px){ .lcd-foot .pill{padding-left:10px;padding-right:10px} }
 .lcd-foot .info{display:flex;gap:12px;font-family:ui-monospace,Menlo,Consolas,monospace}
 .lcd-foot .err{color:#f59e0b}
 .pill{height:32px;padding:0 14px;border-radius:999px;border:1px solid #2c313a;background:#171a20;color:#e5e7eb;
@@ -174,6 +175,7 @@ body:not(.is-native) .native-only{display:none}
       <div class="info"><span id="fPkt">0 패킷</span><span id="fErr" class="err"></span></div>
       <div style="display:flex;gap:8px">
         <button class="pill" id="btnReq">화면 요청</button>
+        <button class="pill" id="btnTime">시간 설정</button>
         <button class="pill" id="btnMon" aria-pressed="false">패킷</button>
       </div>
     </div>
@@ -192,7 +194,7 @@ body:not(.is-native) .native-only{display:none}
     </div>
     <div class="mon-log" id="monLog"></div>
     <div class="mon-send">
-      <input id="monHex" placeholder="보낼 HEX (예: 13 02 01 30 xx 03)" autocomplete="off" autocapitalize="characters" spellcheck="false">
+      <input id="monHex" placeholder="보낼 HEX (예: 13 02 01 30 xx)" autocomplete="off" autocapitalize="characters" spellcheck="false">
       <label style="font-size:12px;color:#9aa3ae;display:flex;align-items:center;gap:4px;white-space:nowrap"><input type="checkbox" id="monWrap">패킷으로</label>
       <button class="pill" id="monSend">보내기</button>
     </div>
@@ -218,6 +220,11 @@ body:not(.is-native) .native-only{display:none}
   <h3 class="web-only">장치</h3>
   <div class="field web-only" style="display:block"><label>추가 서비스 UUID<small>목록에 없는 장치일 때만 (쉼표로 구분)</small></label>
     <input type="text" class="wide" id="sSvcs" placeholder="예: 0000fff0-0000-1000-8000-00805f9b34fb" style="margin-top:8px"></div>
+
+  <h3>파일 보내기</h3>
+  <div class="field" style="flex-wrap:wrap"><label>장치로 파일 전송<small id="fileStatus">128바이트씩 나눠 보내고, 장치가 요청하면 다시 보내요</small></label>
+    <button class="btn sm" id="btnFile">파일 선택</button>
+    <input type="file" id="fileInput" style="display:none"></div>
 
   <h3>화면</h3>
   <div class="field"><label>LCD 가로 × 세로 (px)</label>
@@ -379,12 +386,25 @@ function fitLcd() {
   if (lcd.height !== ch) lcd.height = ch;
   redraw();
 }
+let replaying = false;
+function setScreenSize(w, h) {
+  if (!(w >= 16 && w <= 1024 && h >= 16 && h <= 1024) || w === S.w && h === S.h || replaying) return;
+  S.w = w;
+  S.h = h;
+  save();
+  const keep = __spreadValues({}, st);
+  fitLcd();
+  Object.assign(st, keep);
+  monAdd("fr", "◇ 화면 크기 ".concat(w, "×").concat(h, "로 바꿈"));
+}
 function redraw() {
+  replaying = true;
   Object.assign(st, replayStart);
   lctx.setTransform(scale, 0, 0, scale, 0, 0);
   lctx.imageSmoothingEnabled = S.mode !== "dot";
   clearLcd();
   for (const p of replay) execPayload(p, 0, p.length);
+  replaying = false;
 }
 function clearLcd() {
   lctx.fillStyle = "#000";
@@ -543,12 +563,41 @@ function crcOf(a, from, len) {
   for (let i = from; i < from + len; i++) c = CRC8[c ^ a[i]];
   return c;
 }
+const crcNew = (f, cnt) => crcOf(f, 2, cnt + 1);
+const crcOld = (f, cnt) => crcOf(f, 2, cnt);
 function buildPacket(payload) {
   const f = [19, 2, payload.length & 255, ...payload];
-  f.push(crcOf(f, 2, f[2]));
-  f.push(3);
+  f.push(crcNew(f, f[2]));
   return new Uint8Array(f);
 }
+const CMD_ARGS = {
+  32: 2,
+  33: 4,
+  34: 1,
+  35: 1,
+  37: 0,
+  38: 4,
+  39: 4,
+  40: 4,
+  47: 2,
+  48: 0,
+  49: 1,
+  50: 21,
+  51: 130,
+  52: 7,
+  64: 1,
+  65: 1,
+  66: 1,
+  67: 1,
+  68: 2,
+  69: 2,
+  70: 2,
+  71: 2,
+  72: 4,
+  73: 4,
+  74: 4,
+  75: 4
+};
 const strDecKr = new TextDecoder("euc-kr"), strDecL1 = new TextDecoder("windows-1252");
 const strDec = { decode(b) {
   let out = "";
@@ -602,18 +651,26 @@ function execPayload(a, start, end) {
         rect(a[i], a[i + 1], a[i + 2], a[i + 3]);
         i += 4;
         break;
-      case 48:
+      case 40:
+        setScreenSize(a[i] << 8 | a[i + 1], a[i + 2] << 8 | a[i + 3]);
+        i += 4;
         break;
-      case 49:
-        i += 1;
+      case 47:
+        if (!replaying) fileOnRetransmit(a[i] << 8 | a[i + 1]);
+        i += 2;
         break;
+      // 파일 재전송 요청 (장치 → 앱)
       default:
+        if (c in CMD_ARGS) {
+          i += CMD_ARGS[c];
+          break;
+        }
         return { ok: false, cleared };
     }
   }
   return { ok: true, cleared };
 }
-const CMD_NAME = { 32: "좌표", 33: "좌표16", 34: "글꼴", 35: "색", 36: "글자", 37: "지우기", 38: "선", 39: "사각형", 48: "화면요청", 49: "키" };
+const CMD_NAME = { 32: "좌표", 33: "좌표16", 34: "글꼴", 35: "색", 36: "글자", 37: "지우기", 38: "선", 39: "사각형", 40: "화면크기", 47: "재전송요청", 48: "화면요청", 49: "키", 50: "파일헤더", 51: "파일조각", 52: "시간설정" };
 function describePayload(a) {
   var _a2;
   const out = [];
@@ -666,7 +723,34 @@ function describePayload(a) {
         out.push("키 0x".concat(h2((_a2 = a[i]) != null ? _a2 : 0)));
         i += 1;
         break;
+      case 40:
+        out.push("화면크기 ".concat(a[i] << 8 | a[i + 1], "×").concat(a[i + 2] << 8 | a[i + 3]));
+        i += 4;
+        break;
+      case 47: {
+        const n = a[i] << 8 | a[i + 1];
+        out.push(n === 65535 ? "파일 받기 성공" : n === 65534 ? "파일 받기 실패" : "재전송요청 #".concat(n));
+        i += 2;
+        break;
+      }
+      case 50:
+        out.push("파일헤더 ".concat((a[i] << 24 | a[i + 1] << 16 | a[i + 2] << 8 | a[i + 3]) >>> 0, "바이트"));
+        i += 21;
+        break;
+      case 51:
+        out.push("파일조각 #".concat(a[i] << 8 | a[i + 1]));
+        i += 130;
+        break;
+      case 52:
+        out.push("시간설정 20".concat(String(a[i]).padStart(2, "0"), "-").concat(String(a[i + 1]).padStart(2, "0"), "-").concat(String(a[i + 2]).padStart(2, "0"), " ").concat(String(a[i + 3]).padStart(2, "0"), ":").concat(String(a[i + 4]).padStart(2, "0"), ":").concat(String(a[i + 5]).padStart(2, "0"), ".").concat(String(a[i + 6]).padStart(2, "0")));
+        i += 7;
+        break;
       default:
+        if (c >= 64 && c <= 75) {
+          out.push("예약 0x".concat(h2(c)));
+          i += CMD_ARGS[c];
+          break;
+        }
         out.push("?? 0x".concat(h2(c)));
         return out.join(" · ");
     }
@@ -676,9 +760,9 @@ function describePayload(a) {
 function describeFrame(f) {
   if (f.length < 5 || f[0] !== 19 || f[1] !== 2) return null;
   const cnt = f[2];
-  if (f.length !== cnt + 5 || f[f.length - 1] !== 3) return { ok: false, text: "형식 오류 (길이/끝 03)" };
-  const crc = crcOf(f, 2, cnt), ok = crc === f[3 + cnt];
-  return { ok, text: (ok ? "CRC OK" : "CRC 오류 (받음 ".concat(h2(f[3 + cnt]), ", 계산 ").concat(h2(crc), ")")) + " │ " + describePayload(f.slice(3, 3 + cnt)) };
+  if (f.length !== cnt + 4) return { ok: false, text: "형식 오류 (길이)" };
+  const crc = f[3 + cnt], ok = crc === crcNew(f, cnt) || crc === crcOld(f, cnt);
+  return { ok, text: (ok ? "CRC OK" : "CRC 오류 (받음 ".concat(h2(crc), ", 계산 ").concat(h2(crcNew(f, cnt)), ")")) + " │ " + describePayload(f.slice(3, 3 + cnt)) };
 }
 const mon = { lines: [], max: 600, paused: false, open: false, pending: [], timer: 0 };
 const hexOf = (b) => Array.from(b, h2).join(" ");
@@ -748,16 +832,21 @@ function feed(bytes) {
     }
     if (h > 0) rxQ.splice(0, h);
     if (rxQ.length < 3) break;
-    const cnt = rxQ[2], total = 3 + cnt + 2;
+    const cnt = rxQ[2], total = 3 + cnt + 1;
+    if (cnt < 1) {
+      rxQ.splice(0, 2);
+      continue;
+    }
     if (rxQ.length < total) break;
-    if (rxQ[total - 1] !== 3) {
+    const crc = rxQ[total - 1];
+    if (crc !== crcNew(rxQ, cnt) && crc !== crcOld(rxQ, cnt)) {
       stats.err++;
-      monAdd("bad", "✕ 패킷 끝(03)이 안 맞아 버림: ".concat(hexOf(rxQ.slice(0, total))));
+      monAdd("bad", "✕ CRC 오류로 버림: ".concat(hexOf(rxQ.slice(0, total)), " (계산 ").concat(h2(crcNew(rxQ, cnt)), ")"));
       rxQ.splice(0, 2);
       continue;
     }
     const frame = rxQ.splice(0, total);
-    if (crcOf(frame, 2, cnt) !== frame[3 + cnt]) stats.err++;
+    if (rxQ[0] === 3) rxQ.shift();
     {
       const f = describeFrame(frame);
       monAdd(f.ok ? "fr" : "bad", "◆ 패킷 ".concat(hexOf(frame), "\n    ").concat(f.text));
@@ -897,6 +986,7 @@ async function openGatt() {
   else toast("연결됐어요");
   keepAwake();
   updateAuto();
+  if (writeChar) setTimeout(requestScreen, 300);
 }
 function onDisconnected() {
   setState("off", "연결 끊김");
@@ -1091,6 +1181,104 @@ $("#btnReset").onclick = () => {
 };
 $("#btnConn").onclick = () => connected() ? disconnect() : connect();
 $("#btnReq").onclick = requestScreen;
+function sendTime() {
+  const d = /* @__PURE__ */ new Date();
+  const v = [d.getFullYear() % 100, d.getMonth() + 1, d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds(), Math.floor(d.getMilliseconds() / 10)];
+  send(buildPacket([52, ...v])).then((ok) => {
+    if (ok) toast("시간을 보냈어요 ".concat(d.toLocaleTimeString("ko-KR")));
+  });
+}
+$("#btnTime").onclick = sendTime;
+const FILE_SEG = 128;
+const fx = { active: false, data: null, segs: 0, timer: 0, resent: 0 };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+function fileStatus(t, err) {
+  $("#fileStatus").textContent = t;
+  $("#fileStatus").style.color = err ? "var(--danger,#dc2626)" : "";
+}
+function fileSegPacket(n) {
+  const seg = new Uint8Array(FILE_SEG).fill(255);
+  seg.set(fx.data.subarray(n * FILE_SEG, (n + 1) * FILE_SEG));
+  return buildPacket([51, n >> 8 & 255, n & 255, ...seg]);
+}
+function fileArmTimeout() {
+  clearTimeout(fx.timer);
+  fx.timer = setTimeout(() => {
+    if (fx.active) {
+      fx.active = false;
+      fileStatus("장치 응답이 없어요 (10초). 다시 보내 보세요.", true);
+      toast("파일 전송: 장치 응답 없음", true);
+    }
+  }, 1e4);
+}
+async function sendFile(file) {
+  if (fx.active) {
+    toast("이미 보내는 중이에요", true);
+    return;
+  }
+  const buf = new Uint8Array(await file.arrayBuffer());
+  if (!buf.length) {
+    toast("빈 파일이에요", true);
+    return;
+  }
+  if (buf.length > 65534 * FILE_SEG) {
+    toast("파일이 너무 커요", true);
+    return;
+  }
+  fx.data = buf;
+  fx.segs = Math.ceil(buf.length / FILE_SEG);
+  fx.active = true;
+  fx.resent = 0;
+  const info = new Uint8Array(16);
+  Array.from(file.name).map((ch) => ch.charCodeAt(0)).filter((c) => c >= 32 && c < 127).slice(0, 16).forEach((c, k) => info[k] = c);
+  const n = buf.length >>> 0;
+  const header = [50, n >>> 24 & 255, n >>> 16 & 255, n >>> 8 & 255, n & 255, ...info, crcOf(buf, 0, buf.length)];
+  fileStatus("".concat(file.name, " (").concat(n.toLocaleString(), "바이트, ").concat(fx.segs, "조각) 보내는 중…"));
+  if (!await send(buildPacket(header))) {
+    fx.active = false;
+    fileStatus("보내지 못했어요. 연결을 확인하세요.", true);
+    return;
+  }
+  await sleep(150);
+  for (let k = 0; k < fx.segs && fx.active; k++) {
+    await send(fileSegPacket(k));
+    if (k % 4 === 3 || k === fx.segs - 1) fileStatus("".concat(file.name, " 보내는 중… ").concat(k + 1, "/").concat(fx.segs));
+    await sleep(NATIVE ? 60 : 10);
+  }
+  if (fx.active) {
+    fileStatus("".concat(file.name, " 다 보냈어요. 장치 확인 기다리는 중…"));
+    fileArmTimeout();
+  }
+}
+function fileOnRetransmit(n) {
+  if (!fx.active) return;
+  if (n === 65535) {
+    fx.active = false;
+    clearTimeout(fx.timer);
+    fileStatus("보내기 완료 ✓ (다시 보낸 조각 ".concat(fx.resent, "개)"));
+    toast("파일을 보냈어요");
+    return;
+  }
+  if (n === 65534) {
+    fx.active = false;
+    clearTimeout(fx.timer);
+    fileStatus("장치가 받기에 실패했어요. 다시 보내 보세요.", true);
+    toast("파일 전송 실패", true);
+    return;
+  }
+  if (n < fx.segs) {
+    fx.resent++;
+    send(fileSegPacket(n));
+    fileStatus("조각 #".concat(n, " 다시 보냄 (").concat(fx.resent, "번째)"));
+    fileArmTimeout();
+  }
+}
+$("#btnFile").onclick = () => $("#fileInput").click();
+$("#fileInput").onchange = (e) => {
+  const f = e.target.files && e.target.files[0];
+  e.target.value = "";
+  if (f) sendFile(f);
+};
 window.addEventListener("resize", fitLcd);
 const savedDevice = () => NATIVE && NATIVE.getSavedDevice ? NATIVE.getSavedDevice() || "" : "";
 function updateSavedUI(name) {
@@ -1178,6 +1366,7 @@ if (NATIVE) {
     else toast("연결됐어요");
     keepAwake();
     updateAuto();
+    if (hasWrite) setTimeout(requestScreen, 300);
   };
   window.bleOnData = (hex) => {
     const b = new Uint8Array(hex.length >> 1);
@@ -1259,7 +1448,7 @@ $("#monSend").onclick = () => {
   send(new Uint8Array(bytes));
 };
 $("#monWrap").onchange = () => {
-  $("#monHex").placeholder = $("#monWrap").checked ? "명령+데이터 HEX (예: 30 = 화면요청)" : "보낼 HEX (예: 13 02 01 30 xx 03)";
+  $("#monHex").placeholder = $("#monWrap").checked ? "명령+데이터 HEX (예: 30 = 화면요청)" : "보낼 HEX (예: 13 02 01 30 xx)";
 };
 window.__appReady = true;
 </script>
