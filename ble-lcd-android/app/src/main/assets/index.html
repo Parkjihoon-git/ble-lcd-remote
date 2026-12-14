@@ -76,6 +76,14 @@ body:not(.is-native) .native-only{display:none}
 @media (max-width:380px){ .lcd-foot .pill{padding-left:10px;padding-right:10px} }
 .lcd-foot .info{display:flex;gap:12px;font-family:ui-monospace,Menlo,Consolas,monospace}
 .lcd-foot .err{color:#f59e0b}
+/* 파일 전송 진행 표시 (보낼 때만 보임) */
+.file-bar{display:none;margin-top:10px;color:#cbd5e1;font-size:12.5px}
+.file-bar.show{display:block}
+.file-bar.err{color:#fca5a5}
+.file-track{height:6px;border-radius:3px;background:#1f2937;margin-top:6px;overflow:hidden}
+.file-track i{display:block;height:100%;width:0;background:#3b82f6;transition:width .15s}
+.file-bar.done .file-track i{background:#22c55e}
+.file-bar.err .file-track i{background:#ef4444}
 .pill{height:32px;padding:0 14px;border-radius:999px;border:1px solid #2c313a;background:#171a20;color:#e5e7eb;
   font-size:13px;font-weight:600;display:inline-flex;align-items:center;gap:6px}
 .pill svg{width:15px;height:15px}
@@ -172,13 +180,15 @@ body:not(.is-native) .native-only{display:none}
     <div class="lcd-wrap stale" id="lcdWrap"><canvas id="lcd" width="128" height="64"></canvas>
       <div class="lcd-stale"><span id="staleTitle">연결 안 됨</span><small id="staleSub">연결하면 장치 화면이 나와요</small></div></div>
     <div class="lcd-foot">
-      <div class="info"><span id="fPkt">0 패킷</span><span id="fErr" class="err"></span></div>
-      <div style="display:flex;gap:8px">
+      <div class="info" style="display:none"><span id="fPkt">0 패킷</span><span id="fErr" class="err"></span></div>
+      <div style="display:flex;gap:8px;margin-left:auto">
         <button class="pill" id="btnReq">화면 요청</button>
         <button class="pill" id="btnTime">시간 설정</button>
-        <button class="pill" id="btnMon" aria-pressed="false">패킷</button>
+        <button class="pill" id="btnFile">파일 전송</button>
       </div>
     </div>
+    <input type="file" id="fileInput" style="display:none">
+    <div class="file-bar" id="fileBar"><div class="file-txt" id="fileStatus"></div><div class="file-track"><i id="fileProg"></i></div></div>
   </section>
 
   <section class="keypad" id="keypad"></section>
@@ -221,11 +231,6 @@ body:not(.is-native) .native-only{display:none}
   <div class="field web-only" style="display:block"><label>추가 서비스 UUID<small>목록에 없는 장치일 때만 (쉼표로 구분)</small></label>
     <input type="text" class="wide" id="sSvcs" placeholder="예: 0000fff0-0000-1000-8000-00805f9b34fb" style="margin-top:8px"></div>
 
-  <h3>파일 보내기</h3>
-  <div class="field" style="flex-wrap:wrap"><label>장치로 파일 전송<small id="fileStatus">128바이트씩 나눠 보내고, 장치가 요청하면 다시 보내요</small></label>
-    <button class="btn sm" id="btnFile">파일 선택</button>
-    <input type="file" id="fileInput" style="display:none"></div>
-
   <h3>화면</h3>
   <div class="field"><label>LCD 가로 × 세로 (px)</label>
     <span><input type="number" id="sW" min="16" max="1024" style="width:70px"> × <input type="number" id="sH" min="16" max="1024" style="width:70px"></span></div>
@@ -252,6 +257,9 @@ body:not(.is-native) .native-only{display:none}
     </select></div>
   <div class="field"><label>글자 크기 배율 (%)<small>글자가 겹치면 줄이고, 작으면 키우세요</small></label><input type="number" id="sFScale" min="50" max="200" step="5"></div>
   <div class="field"><label>도트 선명 기준<small>도트 방식에서 낮을수록 굵게 (1~254)</small></label><input type="number" id="sTh" min="1" max="254"></div>
+
+  <h3>디버깅</h3>
+  <div class="field"><label>패킷 모니터 보기<small>키패드 아래에 보내고 받은 패킷을 보여줘요</small></label><label class="switch"><input type="checkbox" id="sMon"><span></span></label></div>
 
   <h3>동작</h3>
   <div class="field"><label>끊기면 자동 재연결</label><label class="switch"><input type="checkbox" id="sReconnect"><span></span></label></div>
@@ -1192,9 +1200,16 @@ $("#btnTime").onclick = sendTime;
 const FILE_SEG = 128;
 const fx = { active: false, data: null, segs: 0, timer: 0, resent: 0 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-function fileStatus(t, err) {
+let fileHideTimer = 0;
+function fileStatus(t, err, pct, done) {
+  const bar = $("#fileBar");
+  clearTimeout(fileHideTimer);
+  bar.classList.add("show");
+  bar.classList.toggle("err", !!err);
+  bar.classList.toggle("done", !!done);
   $("#fileStatus").textContent = t;
-  $("#fileStatus").style.color = err ? "var(--danger,#dc2626)" : "";
+  if (pct != null) $("#fileProg").style.width = Math.max(0, Math.min(100, pct)) + "%";
+  if (done || err) fileHideTimer = setTimeout(() => bar.classList.remove("show"), 8e3);
 }
 function fileSegPacket(n) {
   const seg = new Uint8Array(FILE_SEG).fill(255);
@@ -1233,7 +1248,7 @@ async function sendFile(file) {
   Array.from(file.name).map((ch) => ch.charCodeAt(0)).filter((c) => c >= 32 && c < 127).slice(0, 16).forEach((c, k) => info[k] = c);
   const n = buf.length >>> 0;
   const header = [50, n >>> 24 & 255, n >>> 16 & 255, n >>> 8 & 255, n & 255, ...info, crcOf(buf, 0, buf.length)];
-  fileStatus("".concat(file.name, " (").concat(n.toLocaleString(), "바이트, ").concat(fx.segs, "조각) 보내는 중…"));
+  fileStatus("".concat(file.name, " (").concat(n.toLocaleString(), "바이트, ").concat(fx.segs, "조각) 보내는 중…"), false, 0);
   if (!await send(buildPacket(header))) {
     fx.active = false;
     fileStatus("보내지 못했어요. 연결을 확인하세요.", true);
@@ -1242,11 +1257,11 @@ async function sendFile(file) {
   await sleep(150);
   for (let k = 0; k < fx.segs && fx.active; k++) {
     await send(fileSegPacket(k));
-    if (k % 4 === 3 || k === fx.segs - 1) fileStatus("".concat(file.name, " 보내는 중… ").concat(k + 1, "/").concat(fx.segs));
+    if (k % 4 === 3 || k === fx.segs - 1) fileStatus("".concat(file.name, " 보내는 중… ").concat(k + 1, "/").concat(fx.segs), false, (k + 1) / fx.segs * 95);
     await sleep(NATIVE ? 60 : 10);
   }
   if (fx.active) {
-    fileStatus("".concat(file.name, " 다 보냈어요. 장치 확인 기다리는 중…"));
+    fileStatus("".concat(file.name, " 다 보냈어요. 장치 확인 기다리는 중…"), false, 95);
     fileArmTimeout();
   }
 }
@@ -1255,7 +1270,7 @@ function fileOnRetransmit(n) {
   if (n === 65535) {
     fx.active = false;
     clearTimeout(fx.timer);
-    fileStatus("보내기 완료 ✓ (다시 보낸 조각 ".concat(fx.resent, "개)"));
+    fileStatus("파일 전송 완료 ✓ (다시 보낸 조각 ".concat(fx.resent, "개)"), false, 100, true);
     toast("파일을 보냈어요");
     return;
   }
@@ -1273,7 +1288,17 @@ function fileOnRetransmit(n) {
     fileArmTimeout();
   }
 }
-$("#btnFile").onclick = () => $("#fileInput").click();
+$("#btnFile").onclick = () => {
+  if (!(NATIVE ? nativeConnected : writeChar && connected())) {
+    toast("먼저 장치를 연결하세요", true);
+    return;
+  }
+  if (fx.active) {
+    toast("파일을 보내는 중이에요", true);
+    return;
+  }
+  $("#fileInput").click();
+};
 $("#fileInput").onchange = (e) => {
   const f = e.target.files && e.target.files[0];
   e.target.value = "";
@@ -1397,16 +1422,18 @@ if (NATIVE) {
   updateSavedUI();
   if (S.autoConnect !== false && savedDevice()) setTimeout(connect, 300);
 }
-$("#btnMon").onclick = () => {
-  mon.open = !mon.open;
-  $("#mon").classList.toggle("open", mon.open);
-  $("#btnMon").classList.toggle("on", mon.open);
-  $("#btnMon").setAttribute("aria-pressed", mon.open);
-  if (mon.open) {
-    monRender();
-    setTimeout(() => $("#mon").scrollIntoView({ behavior: "smooth", block: "nearest" }), 50);
-  }
+function setMonitor(open) {
+  mon.open = open;
+  $("#mon").classList.toggle("open", open);
+  if (open) monRender();
+}
+$("#sMon").onchange = (e) => {
+  S.monitor = e.target.checked;
+  save();
+  setMonitor(S.monitor);
 };
+$("#sMon").checked = !!S.monitor;
+setMonitor(!!S.monitor);
 $("#monPause").onclick = () => {
   mon.paused = !mon.paused;
   $("#monPause").textContent = mon.paused ? "다시 시작" : "일시정지";
