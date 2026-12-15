@@ -502,7 +502,7 @@ function buildPacket(payload){
   return new Uint8Array(f);
 }
 // 명령별 데이터 길이 (그리기와 관계없는 명령은 건너뛰기 위함). 0x24(문자열)는 0x00까지
-const CMD_ARGS = { 0x20:2, 0x21:4, 0x22:1, 0x23:1, 0x25:0, 0x26:4, 0x27:4, 0x28:4, 0x2f:2, 0x30:0, 0x31:1, 0x32:21, 0x33:130, 0x34:7,
+const CMD_ARGS = { 0x20:2, 0x21:4, 0x22:1, 0x23:1, 0x25:0, 0x26:4, 0x27:4, 0x28:4, 0x2f:2, 0x30:0, 0x31:1, 0x32:9, 0x33:130, 0x34:7,
   0x40:1, 0x41:1, 0x42:1, 0x43:1, 0x44:2, 0x45:2, 0x46:2, 0x47:2, 0x48:4, 0x49:4, 0x4a:4, 0x4b:4 };
 
 // 글자 해석: 두 바이트가 모두 A1~FE이면 한글(EUC-KR 완성형), 그 밖의 0x80 이상 바이트는
@@ -564,7 +564,7 @@ function describePayload(a){
       case 0x31: out.push(`키 0x${h2(a[i] ?? 0)}`); i += 1; break;
       case 0x28: out.push(`화면크기 ${(a[i]<<8)|a[i+1]}×${(a[i+2]<<8)|a[i+3]}`); i += 4; break;
       case 0x2f: { const n = (a[i]<<8)|a[i+1]; out.push(n === 0xffff ? '파일 받기 성공' : n === 0xfffe ? '파일 받기 실패' : `재전송요청 #${n}`); i += 2; break; }
-      case 0x32: out.push(`파일헤더 ${((a[i]<<24)|(a[i+1]<<16)|(a[i+2]<<8)|a[i+3])>>>0}바이트`); i += 21; break;
+      case 0x32: out.push(`파일헤더 ${((a[i]<<24)|(a[i+1]<<16)|(a[i+2]<<8)|a[i+3])>>>0}바이트 · 정보 ${hexOf(a.slice(i+4, i+8))} · 전체CRC ${h2(a[i+8] ?? 0)}`); i += 9; break;
       case 0x33: out.push(`파일조각 #${(a[i]<<8)|a[i+1]}`); i += 130; break;
       case 0x34: out.push(`시간설정 20${String(a[i]).padStart(2,'0')}-${String(a[i+1]).padStart(2,'0')}-${String(a[i+2]).padStart(2,'0')} ${String(a[i+3]).padStart(2,'0')}:${String(a[i+4]).padStart(2,'0')}:${String(a[i+5]).padStart(2,'0')}.${String(a[i+6]).padStart(2,'0')}`); i += 7; break;
       default:
@@ -923,9 +923,9 @@ async function sendFile(file){
   if(!buf.length){ toast('빈 파일이에요', true); return; }
   if(buf.length > 0xfffe * FILE_SEG){ toast('파일이 너무 커요', true); return; }
   fx.data = buf; fx.segs = Math.ceil(buf.length / FILE_SEG); fx.active = true; fx.resent = 0;
-  // 파일 정보 16바이트: 파일 이름(영문, 16바이트, 남는 곳은 0)
-  const info = new Uint8Array(16);
-  Array.from(file.name).map(ch => ch.charCodeAt(0)).filter(c => c >= 0x20 && c < 0x7f).slice(0, 16).forEach((c, k) => info[k] = c);
+  // 파일 정보 4바이트: 파일의 처음 4바이트 (12/15 프로토콜 변경: 16 → 4바이트)
+  const info = new Uint8Array(4);
+  info.set(buf.subarray(0, 4));
   const n = buf.length >>> 0;
   const header = [0x32, (n >>> 24) & 0xff, (n >>> 16) & 0xff, (n >>> 8) & 0xff, n & 0xff, ...info, crcOf(buf, 0, buf.length)];
   fileStatus(`${file.name} (${n.toLocaleString()}바이트, ${fx.segs}조각) 보내는 중…`, false, 0);
