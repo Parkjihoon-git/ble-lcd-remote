@@ -73,7 +73,8 @@ body:not(.is-native) .native-only{display:none}
 .lcd-wrap.stale .lcd-stale{display:flex}
 #lcd{display:block;flex:0 0 auto;image-rendering:pixelated;image-rendering:crisp-edges}
 .lcd-foot{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-top:12px;color:#8b93a0;font-size:12px}
-@media (max-width:380px){ .lcd-foot .pill{padding-left:10px;padding-right:10px} }
+@media (max-width:400px){ .lcd-foot .pill{padding-left:9px;padding-right:9px;font-size:12.5px} }
+@media (max-width:350px){ .lcd-foot > div:last-child{flex-wrap:wrap;justify-content:flex-end} }
 .lcd-foot .info{display:flex;gap:12px;font-family:ui-monospace,Menlo,Consolas,monospace}
 .lcd-foot .err{color:#f59e0b}
 /* 파일 전송 진행 표시 (보낼 때만 보임) */
@@ -185,6 +186,7 @@ body:not(.is-native) .native-only{display:none}
         <button class="pill" id="btnReq">화면 요청</button>
         <button class="pill" id="btnTime">시간 설정</button>
         <button class="pill" id="btnFile">파일 전송</button>
+        <button class="pill" id="btnMon" aria-pressed="false">패킷</button>
       </div>
     </div>
     <input type="file" id="fileInput" style="display:none">
@@ -1440,8 +1442,17 @@ if (NATIVE) {
 function setMonitor(open) {
   mon.open = open;
   $("#mon").classList.toggle("open", open);
+  $("#btnMon").classList.toggle("on", open);
+  $("#btnMon").setAttribute("aria-pressed", open);
+  $("#sMon").checked = open;
   if (open) monRender();
 }
+$("#btnMon").onclick = () => {
+  S.monitor = !mon.open;
+  save();
+  setMonitor(S.monitor);
+  if (S.monitor) setTimeout(() => $("#mon").scrollIntoView({ behavior: "smooth", block: "nearest" }), 50);
+};
 $("#sMon").onchange = (e) => {
   S.monitor = e.target.checked;
   save();
