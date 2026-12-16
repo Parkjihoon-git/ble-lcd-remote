@@ -593,7 +593,7 @@ const CMD_ARGS = {
   48: 0,
   49: 1,
   50: 9,
-  51: 130,
+  51: -1,
   52: 7,
   64: 1,
   65: 1,
@@ -672,7 +672,7 @@ function execPayload(a, start, end) {
       // 파일 재전송 요청 (장치 → 앱)
       default:
         if (c in CMD_ARGS) {
-          i += CMD_ARGS[c];
+          i = CMD_ARGS[c] < 0 ? end : i + CMD_ARGS[c];
           break;
         }
         return { ok: false, cleared };
@@ -739,18 +739,20 @@ function describePayload(a) {
         break;
       case 47: {
         const n = a[i] << 8 | a[i + 1];
-        out.push(n === 65535 ? "파일 받기 성공" : n === 65534 ? "파일 받기 실패" : "재전송요청 #".concat(n));
+        out.push({ 65532: "조각 보내기 시작", 65533: "모르는 파일", 65534: "파일 받기 실패", 65535: "파일 받기 성공" }[n] || "재전송요청 #".concat(n));
         i += 2;
         break;
       }
       case 50:
-        out.push("파일헤더 ".concat((a[i] << 24 | a[i + 1] << 16 | a[i + 2] << 8 | a[i + 3]) >>> 0, "바이트 · 정보 ").concat(hexOf(a.slice(i + 4, i + 8)), " · 전체CRC ").concat(h2((_b = a[i + 8]) != null ? _b : 0)));
+        out.push("파일헤더 ".concat((a[i] << 24 | a[i + 1] << 16 | a[i + 2] << 8 | a[i + 3]) >>> 0, "바이트 · 처음4바이트 ").concat(hexOf(a.slice(i + 4, i + 8)), " · 전체CRC ").concat(h2((_b = a[i + 8]) != null ? _b : 0)));
         i += 9;
         break;
-      case 51:
-        out.push("파일조각 #".concat(a[i] << 8 | a[i + 1]));
-        i += 130;
+      case 51: {
+        const n = a[i] << 8 | a[i + 1];
+        out.push(n === 65535 ? "파일조각 끝" : "파일조각 #".concat(n, " (").concat(Math.max(0, a.length - i - 2), "바이트)"));
+        i = a.length;
         break;
+      }
       case 52:
         out.push("시간설정 20".concat(String(a[i]).padStart(2, "0"), "-").concat(String(a[i + 1]).padStart(2, "0"), "-").concat(String(a[i + 2]).padStart(2, "0"), " ").concat(String(a[i + 3]).padStart(2, "0"), ":").concat(String(a[i + 4]).padStart(2, "0"), ":").concat(String(a[i + 5]).padStart(2, "0"), ".").concat(String(a[i + 6]).padStart(2, "0")));
         i += 7;
@@ -1209,7 +1211,7 @@ function sendTime() {
 }
 $("#btnTime").onclick = sendTime;
 const FILE_SEG = 128;
-const fx = { active: false, data: null, segs: 0, timer: 0, resent: 0 };
+const fx = { active: false, phase: "", data: null, name: "", segs: 0, timer: 0, resent: 0 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let fileHideTimer = 0;
 function fileStatus(t, err, pct, done) {
@@ -1223,18 +1225,21 @@ function fileStatus(t, err, pct, done) {
   if (done || err) fileHideTimer = setTimeout(() => bar.classList.remove("show"), 8e3);
 }
 function fileSegPacket(n) {
-  const seg = new Uint8Array(FILE_SEG).fill(255);
-  seg.set(fx.data.subarray(n * FILE_SEG, (n + 1) * FILE_SEG));
+  const seg = fx.data.subarray(n * FILE_SEG, (n + 1) * FILE_SEG);
   return buildPacket([51, n >> 8 & 255, n & 255, ...seg]);
 }
-function fileArmTimeout() {
+const fileEndPacket = () => buildPacket([51, 255, 255]);
+function fileFinish(ok, msg) {
+  fx.active = false;
+  fx.phase = "";
+  clearTimeout(fx.timer);
+  fileStatus(msg, !ok, ok ? 100 : null, ok);
+  toast(ok ? "파일을 보냈어요" : "파일 전송 실패", !ok);
+}
+function fileArmTimeout(msg) {
   clearTimeout(fx.timer);
   fx.timer = setTimeout(() => {
-    if (fx.active) {
-      fx.active = false;
-      fileStatus("장치 응답이 없어요 (10초). 다시 보내 보세요.", true);
-      toast("파일 전송: 장치 응답 없음", true);
-    }
+    if (fx.active) fileFinish(false, msg || "장치 응답이 없어요 (10초). 다시 보내 보세요.");
   }, 1e4);
 }
 function readFileBytes(file) {
@@ -1245,6 +1250,16 @@ function readFileBytes(file) {
     r.onerror = () => rej(r.error);
     r.readAsArrayBuffer(file);
   });
+}
+function checkSchedule(buf) {
+  if (buf.length < 16 || buf[0] !== 32 || buf[2] !== 69 || buf[3] !== 22) return null;
+  const size = (buf[4] | buf[5] << 8 | buf[6] << 16 | buf[7] << 24) >>> 0;
+  const crc = crcOf(buf, 16, buf.length - 16);
+  const probs = [];
+  if (size !== buf.length) probs.push("파일 크기 ".concat(size, " ≠ 실제 ").concat(buf.length));
+  if (crc !== buf[8]) probs.push("체크섬 ".concat(h2(buf[8]), " ≠ 계산 ").concat(h2(crc)));
+  if (buf[buf.length - 2] !== 47 || buf[buf.length - 1] !== 0) probs.push("끝(2F 00)이 없음");
+  return probs;
 }
 async function sendFile(file) {
   if (fx.active) {
@@ -1262,54 +1277,57 @@ async function sendFile(file) {
     toast("빈 파일이에요", true);
     return;
   }
-  if (buf.length > 65534 * FILE_SEG) {
+  if (buf.length > 65519 * FILE_SEG) {
     toast("파일이 너무 커요", true);
     return;
   }
+  const sch = checkSchedule(buf);
+  if (sch && sch.length && !confirm("일정 파일에 이상이 있어요:\n- ".concat(sch.join("\n- "), "\n\n그래도 보낼까요?"))) return;
   fx.data = buf;
+  fx.name = file.name;
   fx.segs = Math.ceil(buf.length / FILE_SEG);
   fx.active = true;
   fx.resent = 0;
-  const info = new Uint8Array(4);
-  info.set(buf.subarray(0, 4));
+  fx.phase = "header";
   const n = buf.length >>> 0;
-  const header = [50, n >>> 24 & 255, n >>> 16 & 255, n >>> 8 & 255, n & 255, ...info, crcOf(buf, 0, buf.length)];
-  fileStatus("".concat(file.name, " (").concat(n.toLocaleString(), "바이트, ").concat(fx.segs, "조각) 보내는 중…"), false, 0);
+  const first4 = [0, 1, 2, 3].map((k) => buf[k] || 0);
+  const header = [50, n >>> 24 & 255, n >>> 16 & 255, n >>> 8 & 255, n & 255, ...first4, crcOf(buf, 0, buf.length)];
+  monAdd("fr", "◇ 파일 전송 시작: ".concat(file.name, " ").concat(n, "바이트, ").concat(fx.segs, "조각").concat(sch ? sch.length ? " · 일정 파일 이상: " + sch.join(", ") : " · 일정 파일 검사 OK" : ""));
+  fileStatus("".concat(file.name, " (").concat(n.toLocaleString(), "바이트) — 장치 준비 기다리는 중…"), false, 0);
   if (!await send(buildPacket(header))) {
-    fx.active = false;
-    fileStatus("보내지 못했어요. 연결을 확인하세요.", true);
+    fileFinish(false, "보내지 못했어요. 연결을 확인하세요.");
     return;
   }
-  await sleep(150);
-  for (let k = 0; k < fx.segs && fx.active; k++) {
+  fileArmTimeout("장치가 시작 신호(0xFFFC)를 보내지 않았어요. 다시 보내 보세요.");
+}
+async function fileSendSegments() {
+  fx.phase = "sending";
+  clearTimeout(fx.timer);
+  for (let k = 0; k < fx.segs && fx.active && fx.phase === "sending"; k++) {
     await send(fileSegPacket(k));
-    if (k % 4 === 3 || k === fx.segs - 1) fileStatus("".concat(file.name, " 보내는 중… ").concat(k + 1, "/").concat(fx.segs), false, (k + 1) / fx.segs * 95);
+    if (k % 4 === 3 || k === fx.segs - 1) fileStatus("".concat(fx.name, " 보내는 중… ").concat(k + 1, "/").concat(fx.segs), false, (k + 1) / fx.segs * 95);
     await sleep(NATIVE ? 60 : 10);
   }
-  if (fx.active) {
-    fileStatus("".concat(file.name, " 다 보냈어요. 장치 확인 기다리는 중…"), false, 95);
-    fileArmTimeout();
-  }
+  if (!fx.active || fx.phase !== "sending") return;
+  await send(fileEndPacket());
+  fx.phase = "wait";
+  fileStatus("".concat(fx.name, " 다 보냈어요. 장치 확인 기다리는 중…"), false, 95);
+  fileArmTimeout();
 }
 function fileOnRetransmit(n) {
   if (!fx.active) return;
-  if (n === 65535) {
-    fx.active = false;
-    clearTimeout(fx.timer);
-    fileStatus("파일 전송 완료 ✓ (다시 보낸 조각 ".concat(fx.resent, "개)"), false, 100, true);
-    toast("파일을 보냈어요");
+  if (n === 65532) {
+    if (fx.phase === "header") fileSendSegments();
     return;
   }
-  if (n === 65534) {
-    fx.active = false;
-    clearTimeout(fx.timer);
-    fileStatus("장치가 받기에 실패했어요. 다시 보내 보세요.", true);
-    toast("파일 전송 실패", true);
-    return;
-  }
-  if (n < fx.segs) {
+  if (n === 65533) return fileFinish(false, "장치가 모르는 파일이라 받지 않았어요 (0xFFFD).");
+  if (n === 65534) return fileFinish(false, "장치가 받기에 실패했어요 (0xFFFE). 다시 보내 보세요.");
+  if (n === 65535) return fileFinish(true, "파일 전송 완료 ✓ (다시 보낸 조각 ".concat(fx.resent, "개)"));
+  if (n <= 65519 && n < fx.segs) {
     fx.resent++;
-    send(fileSegPacket(n));
+    send(fileSegPacket(n)).then(() => {
+      if (fx.phase === "wait") send(fileEndPacket());
+    });
     fileStatus("조각 #".concat(n, " 다시 보냄 (").concat(fx.resent, "번째)"));
     fileArmTimeout();
   }
