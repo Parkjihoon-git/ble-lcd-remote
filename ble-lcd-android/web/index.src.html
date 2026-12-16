@@ -77,6 +77,14 @@ body:not(.is-native) .native-only{display:none}
 @media (max-width:350px){ .lcd-foot > div:last-child{flex-wrap:wrap;justify-content:flex-end} }
 .lcd-foot .info{display:flex;gap:12px;font-family:ui-monospace,Menlo,Consolas,monospace}
 .lcd-foot .err{color:#f59e0b}
+/* 시간 설정 등 방금 보낸 패킷 표시 */
+.tx-bar{display:none;margin-top:10px;padding:10px 12px;border-radius:12px;background:#111827;border:1px solid #243041;color:#cbd5e1;font-size:12.5px;cursor:pointer}
+.tx-bar.show{display:block}
+.tx-head{display:flex;justify-content:space-between;gap:8px;margin-bottom:6px}
+.tx-head b{color:#e5e7eb}
+.tx-head span.ok{color:#86efac}.tx-head span.bad{color:#fca5a5}
+.tx-bar code{display:block;font:13px/1.5 ui-monospace,Menlo,Consolas,monospace;color:#93c5fd;word-break:normal;overflow-wrap:break-word;-webkit-user-select:text;user-select:text}
+.tx-desc{margin-top:4px;color:#9aa3ae}
 /* 파일 전송 진행 표시 (보낼 때만 보임) */
 .file-bar{display:none;margin-top:10px;color:#cbd5e1;font-size:12.5px}
 .file-bar.show{display:block}
@@ -190,6 +198,7 @@ body:not(.is-native) .native-only{display:none}
       </div>
     </div>
     <input type="file" id="fileInput" style="display:none">
+    <div class="tx-bar" id="txBar" title="눌러서 닫기"><div class="tx-head"><b id="txTitle"></b><span id="txRes"></span></div><code id="txHex"></code><div class="tx-desc" id="txDesc"></div></div>
     <div class="file-bar" id="fileBar"><div class="file-txt" id="fileStatus"></div><div class="file-track"><i id="fileProg"></i></div></div>
   </section>
 
@@ -888,10 +897,24 @@ $('#btnReset').onclick = () => {
 $('#btnConn').onclick = () => connected() ? disconnect() : connect();
 $('#btnReq').onclick = requestScreen;
 // 0x34 시간 설정: 휴대폰의 지금 시각을 보냄 (yy,mo,dd,hh,mm,ss,1/100초 — 각 값은 숫자 그대로, 예: 26 = 0x1A)
+let txHideTimer = 0;
+// 방금 보낸 패킷을 LCD 아래에 바로 보여줌 (눌러서 닫기, 20초 뒤 자동으로 닫힘)
+function showTx(title, bytes, desc, ok){
+  $('#txTitle').textContent = title;
+  $('#txHex').textContent = hexOf(bytes);
+  $('#txDesc').textContent = desc;
+  const r = $('#txRes'); r.textContent = ok ? '보냄 ✓' : '보내지 못함 ✕'; r.className = ok ? 'ok' : 'bad';
+  $('#txBar').classList.add('show');
+  clearTimeout(txHideTimer); txHideTimer = setTimeout(() => $('#txBar').classList.remove('show'), 20000);
+}
+$('#txBar').onclick = () => $('#txBar').classList.remove('show');
 function sendTime(){
   const d = new Date();
   const v = [d.getFullYear() % 100, d.getMonth() + 1, d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds(), Math.floor(d.getMilliseconds() / 10)];
-  send(buildPacket([0x34, ...v])).then(ok => { if(ok) toast(`시간을 보냈어요 ${d.toLocaleTimeString('ko-KR')}`); });
+  const pkt = buildPacket([0x34, ...v]);
+  const p2 = n => String(n).padStart(2, '0');
+  const desc = `20${p2(v[0])}-${p2(v[1])}-${p2(v[2])} ${p2(v[3])}:${p2(v[4])}:${p2(v[5])}.${p2(v[6])}  ·  13 02 cnt 34 yy mo dd hh mm ss xx crc`;
+  send(pkt).then(ok => showTx('시간 설정 (0x34)', pkt, desc, ok));
 }
 $('#btnTime').onclick = sendTime;
 
