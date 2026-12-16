@@ -37,7 +37,7 @@ body{margin:0;background:var(--bg);color:var(--text);
   font:15px/1.45 system-ui,-apple-system,"Apple SD Gothic Neo","Malgun Gothic",sans-serif;
   -webkit-tap-highlight-color:transparent;touch-action:manipulation;-webkit-user-select:none;user-select:none}
 button{font:inherit;color:inherit;cursor:pointer}
-.app{max-width:480px;margin:0 auto;min-height:100%;display:flex;flex-direction:column;gap:14px;
+.app{max-width:480px;margin:0 auto;min-height:100%;display:flex;flex-direction:column;gap:18px;
   padding:calc(env(safe-area-inset-top) + 12px) 16px calc(env(safe-area-inset-bottom) + 20px)}
 
 /* 상단 바 */
@@ -104,7 +104,7 @@ body:not(.is-native) .native-only{display:none}
   background:linear-gradient(#3b82f6,#2563eb)}
 @media (max-height:700px){ .key{height:54px;font-size:22px} }
 
-.hint{font-size:12px;color:var(--muted);text-align:center;margin:0}
+.hint{font-size:12.5px;line-height:1.5;color:var(--muted);text-align:center;margin:8px 0 4px}
 
 /* 알림 토스트 */
 .toast{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom) + 20px);transform:translate(-50%,20px);opacity:0;
@@ -116,7 +116,7 @@ body:not(.is-native) .native-only{display:none}
 /* 설정 시트 */
 .scrim{position:fixed;top:0;right:0;bottom:0;left:0;background:var(--scrim);opacity:0;pointer-events:none;transition:opacity .2s;z-index:20}
 .scrim.open{opacity:1;pointer-events:auto}
-.mon{display:none;margin-top:14px;background:#0b0d11;border:1px solid #2a2f38;border-radius:16px;padding:10px;color:#d1d5db}
+.mon{display:none;margin-top:0;background:#0b0d11;border:1px solid #2a2f38;border-radius:16px;padding:10px;color:#d1d5db}
 .mon.open{display:block}
 .mon-bar{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:8px}
 .mon-bar b{font-size:13px;color:#e5e7eb;margin-right:auto}
@@ -823,6 +823,11 @@ function monTx(bytes) {
 }
 let rxQ = [], lastRx = 0;
 var hadScreen = false;
+var autoConnecting = false;
+function savedConnectText() {
+  const n = savedDevice();
+  return n ? "등록된 장치에 연결 중… (".concat(n, ")") : "등록된 장치에 연결 중…";
+}
 const stats = { pkt: 0, err: 0 };
 function feed(bytes) {
   if ($("#monRaw").checked) monAdd("rx", "← 받음 [".concat(bytes.length, "] ").concat(hexOf(bytes)));
@@ -917,11 +922,15 @@ function setState(state, text) {
     b.className = "btn primary";
   }
   $("#hint").style.display = state === "on" ? "none" : "";
+  if (state === "off") $("#hint").textContent = "연결 버튼을 눌러 장치를 선택하세요.";
   const wrap = $("#lcdWrap"), stale = state !== "on";
   wrap.classList.toggle("stale", stale);
   if (stale) {
     $("#staleTitle").textContent = state === "busy" ? text : "연결 끊김";
-    $("#staleSub").textContent = state === "busy" ? "마지막 화면이에요 (지금 화면 아님)" : hadScreen ? "마지막으로 받은 화면이에요 · 키를 눌러도 전달되지 않아요" : "연결하면 장치 화면이 나와요";
+    if (state === "busy" && autoConnecting) {
+      $("#staleTitle").textContent = "등록된 장치에 연결 중…";
+    }
+    $("#staleSub").textContent = state === "busy" ? autoConnecting && !hadScreen ? savedDevice() || "잠시만 기다려 주세요" : hadScreen ? "마지막 화면이에요 (지금 화면 아님)" : "잠시만 기다려 주세요" : hadScreen ? "마지막으로 받은 화면이에요 · 키를 눌러도 전달되지 않아요" : "연결하면 장치 화면이 나와요";
     if (state !== "busy" && !hadScreen) $("#staleTitle").textContent = "연결 안 됨";
   }
 }
@@ -1363,11 +1372,11 @@ if (NATIVE) {
   window.bleOnState = (state, name, msg) => {
     switch (state) {
       case "scanning":
-        setState("busy", "장치 찾는 중…");
+        setState("busy", autoConnecting ? savedConnectText() : "장치 찾는 중…");
         break;
       case "connecting":
         nativeConnected = false;
-        setState("busy", "".concat(name || "장치", " 연결 중…"));
+        setState("busy", autoConnecting ? savedConnectText() : "".concat(name || "장치", " 연결 중…"));
         updateAuto();
         break;
       case "reconnecting":
@@ -1376,11 +1385,13 @@ if (NATIVE) {
         updateAuto();
         break;
       case "connected":
+        autoConnecting = false;
         nativeConnected = true;
         rxQ = [];
         setState("on", name || "연결됨");
         break;
       case "disconnected":
+        autoConnecting = false;
         nativeConnected = false;
         setState("off", msg || "연결 안 됨");
         updateAuto();
@@ -1388,12 +1399,14 @@ if (NATIVE) {
         updateSavedUI();
         break;
       case "cancelled":
+        autoConnecting = false;
         if (!nativeConnected) {
           setState("off", "연결 안 됨");
           updateSavedUI();
         }
         break;
       case "error":
+        autoConnecting = false;
         toast(msg, true);
         if (!nativeConnected) {
           setState("off", "연결 안 됨");
@@ -1437,7 +1450,12 @@ if ((_a = document.fonts) == null ? void 0 : _a.ready) document.fonts.ready.then
 updateAuto();
 if (NATIVE) {
   updateSavedUI();
-  if (S.autoConnect !== false && savedDevice()) setTimeout(connect, 300);
+  if (S.autoConnect !== false && savedDevice()) {
+    autoConnecting = true;
+    setState("busy", savedConnectText());
+    $("#hint").textContent = "등록된 장치를 찾고 있어요. 장치 전원이 켜져 있는지 확인하세요.";
+    setTimeout(connect, 300);
+  }
 }
 function setMonitor(open) {
   mon.open = open;
